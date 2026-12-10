@@ -1,0 +1,534 @@
+#pragma once
+
+#include "aurallis/dsp.hpp"
+#include "dr_flac.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <numbers>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+namespace dsd {
+
+struct NativeTrackInfo {
+    unsigned sample_rate = 0;
+    unsigned channels = 0;
+    unsigned bits_per_sample = 0;
+    double duration_sec = 0.0;
+    int codec_id = 0; // 1=WAV PCM, 2=WAV Float, 3=AIFF, 4=DSF, 5=FLAC
+};
+
+// Bit-exact native C++ reader for WAV (8/16/24/32 PCM & 32/64 IEEE Float), AIFF/AIFC, DSF (DSD64..256), and FLAC (dr_flac)
+// operating on a dup()'d Android ParcelFileDescriptor so it works seamlessly with SAF content:// URIs.
+class AndroidNativeFileReader {
+public:
+    AndroidNativeFileReader() = default;
+    ~AndroidNativeFileReader() { close(); }
+    AndroidNativeFileReader(const AndroidNativeFileReader&) = delete;
+    AndroidNativeFileReader& operator=(const AndroidNativeFileReader&) = delete;
+
+    bool open_fd(int raw_fd, const std::string& ext_lower) {
+        close();
+        int dup_fd = ::dup(raw_fd);
+        if (dup_fd < 0) return false;
+        ::lseek64(dup_fd, 0, SEEK_SET);
+        file_ = ::fdopen(dup_fd, "rb");
+        if (!file_) {
+            ::close(dup_fd);
+            return false;
+        }
+        bool ok = false;
+        if (ext_lower == "flac") ok = try_open_flac();
+        else if (ext_lower == "wav" || ext_lower == "wave") ok = try_open_wav();
+        else if (ext_lower == "aif" || ext_lower == "aiff" || ext_lower == "aifc") ok = try_open_aiff();
+        else if (ext_lower == "dsf") ok = try_open_dsf();
+        else {
+            // Auto-probe by magic bytes
+            if (try_open_flac()) ok = true;
+            else if (seek_abs(0) && try_open_wav()) ok = true;
+            else if (seek_abs(0) && try_open_aiff()) ok = true;
+            else if (seek_abs(0) && try_open_dsf()) ok = true;
+        }
+        if (!ok) close();
+        return ok;
+    }
+
+    void close() {
+        if (flac_) {
+            drflac_close(flac_);
+            flac_ = nullptr;
+        }
+        if (file_) {
+            std::fclose(file_);
+            file_ = nullptr;
+        }
+        backend_ = Backend::none;
+        info_ = {};
+        pos_frames_ = 0;
+        total_frames_ = 0;
+        flac_pcm_buf_.clear();
+        dsf_buf_.clear();
+        dsf_hist_l_.clear();
+        dsf_hist_r_.clear();
+        dsf_taps_.clear();
+    }
+
+    bool is_open() const { return backend_ != Backend::none; }
+    const NativeTrackInfo& info() const { return info_; }
+
+    size_t read(std::vector<Frame>& out, size_t max_frames) {
+        out.clear();
+        if (!is_open() || !max_frames) return 0;
+        switch (backend_) {
+            case Backend::wav:  return read_wav(out, max_frames);
+            case Backend::aiff: return read_aiff(out, max_frames);
+            case Backend::dsf:  return read_dsf(out, max_frames);
+            case Backend::flac: return read_flac(out, max_frames);
+            default: return 0;
+        }
+    }
+
+    void seek(double seconds) {
+        if (!is_open()) return;
+        const double clamped = std::clamp(seconds, 0.0, std::max(0.0, info_.duration_sec));
+        if (backend_ == Backend::flac && flac_) {
+            const uint64_t target = std::min<uint64_t>(total_frames_, static_cast<uint64_t>(std::llround(clamped * info_.sample_rate)));
+            drflac_seek_to_pcm_frame(flac_, target);
+            pos_frames_ = target;
+        } else if (backend_ == Backend::wav || backend_ == Backend::aiff) {
+            const uint64_t target = std::min<uint64_t>(total_frames_, static_cast<uint64_t>(std::llround(clamped * info_.sample_rate)));
+            seek_abs(data_offset_ + target * block_align_);
+            pos_frames_ = target;
+        } else if (backend_ == Backend::dsf) {
+            const uint64_t target_frame = std::min<uint64_t>(total_frames_, static_cast<uint64_t>(std::llround(clamped * info_.sample_rate)));
+            const uint64_t target_bit = target_frame * dsf_decim_;
+            const uint64_t bits_per_blk = uint64_t(dsf_block_bytes_) * 8ull;
+            dsf_cur_block_ = target_bit / bits_per_blk;
+            dsf_bit_pos_ = static_cast<size_t>(target_bit % bits_per_blk);
+            dsf_block_loaded_ = false;
+            std::fill(dsf_hist_l_.begin(), dsf_hist_l_.end(), 0.0);
+            std::fill(dsf_hist_r_.begin(), dsf_hist_r_.end(), 0.0);
+            dsf_hist_pos_ = 0;
+            pos_frames_ = target_frame;
+        }
+    }
+
+private:
+    enum class Backend { none, wav, aiff, dsf, flac };
+    Backend backend_ = Backend::none;
+    FILE* file_ = nullptr;
+    drflac* flac_ = nullptr;
+    std::vector<int32_t> flac_pcm_buf_;
+    NativeTrackInfo info_{};
+
+    uint64_t data_offset_ = 0;
+    uint32_t block_align_ = 0;
+    uint16_t wav_bits_ = 0, wav_channels_ = 0;
+    bool wav_is_float_ = false, aiff_le_ = false;
+    uint64_t total_frames_ = 0, pos_frames_ = 0;
+    std::vector<uint8_t> raw_buf_;
+
+    // DSF state
+    unsigned dsf_decim_ = 32;
+    unsigned dsf_channels_ = 2;
+    uint32_t dsf_block_bytes_ = 4096;
+    bool dsf_lsb_first_ = true;
+    uint64_t dsf_total_bits_ = 0;
+    uint64_t dsf_cur_block_ = 0;
+    size_t dsf_bit_pos_ = 0;
+    bool dsf_block_loaded_ = false;
+    std::vector<uint8_t> dsf_buf_;
+    std::vector<double> dsf_taps_, dsf_hist_l_, dsf_hist_r_;
+    size_t dsf_hist_pos_ = 0;
+
+    bool read_exact(void* dst, size_t bytes) {
+        return file_ && std::fread(dst, 1, bytes, file_) == bytes;
+    }
+    bool seek_abs(uint64_t off) {
+        return file_ && ::fseeko(file_, static_cast<off_t>(off), SEEK_SET) == 0;
+    }
+    uint64_t tell_pos() {
+        return file_ ? static_cast<uint64_t>(::ftello(file_)) : 0;
+    }
+
+    static bool supported_pcm(uint32_t rate) {
+        return rate >= 32000 && rate <= 192000;
+    }
+    static uint16_t rd_u16_le(const uint8_t* p) { return uint16_t(p[0]) | (uint16_t(p[1]) << 8); }
+    static uint32_t rd_u32_le(const uint8_t* p) {
+        return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+    }
+    static uint64_t rd_u64_le(const uint8_t* p) {
+        return uint64_t(rd_u32_le(p)) | (uint64_t(rd_u32_le(p + 4)) << 32);
+    }
+    static uint16_t rd_u16_be(const uint8_t* p) { return (uint16_t(p[0]) << 8) | uint16_t(p[1]); }
+    static uint32_t rd_u32_be(const uint8_t* p) {
+        return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+    }
+    static double rd_ext80_be(const uint8_t* p) {
+        int sign = (p[0] & 0x80) ? -1 : 1;
+        int expon = ((p[0] & 0x7F) << 8) | p[1];
+        uint64_t hi = rd_u32_be(p + 2);
+        uint64_t lo = rd_u32_be(p + 6);
+        if ((expon == 0 && hi == 0 && lo == 0) || expon == 0x7FFF) return 0.0;
+        return sign * (std::ldexp(double(hi), expon - 16383 - 31) + std::ldexp(double(lo), expon - 16383 - 63));
+    }
+    static double bessel_i0(double x) {
+        double sum = 1.0, term = 1.0;
+        const double x2 = 0.25 * x * x;
+        for (int k = 1; k <= 30; ++k) {
+            term *= x2 / (double(k) * double(k));
+            sum += term;
+            if (term < 1e-16 * sum) break;
+        }
+        return sum;
+    }
+
+    static size_t flac_on_read(void* user, void* out, size_t bytes) {
+        auto* self = static_cast<AndroidNativeFileReader*>(user);
+        return self->file_ ? std::fread(out, 1, bytes, self->file_) : 0;
+    }
+    static drflac_bool32 flac_on_seek(void* user, int offset, drflac_seek_origin origin) {
+        auto* self = static_cast<AndroidNativeFileReader*>(user);
+        if (!self->file_) return DRFLAC_FALSE;
+        int whence = SEEK_SET;
+        if (origin == DRFLAC_SEEK_CUR) whence = SEEK_CUR;
+        else if (origin == DRFLAC_SEEK_END) whence = SEEK_END;
+        return ::fseeko(self->file_, static_cast<off_t>(offset), whence) == 0 ? DRFLAC_TRUE : DRFLAC_FALSE;
+    }
+    static drflac_bool32 flac_on_tell(void* user, drflac_int64* cursor) {
+        auto* self = static_cast<AndroidNativeFileReader*>(user);
+        if (!self->file_ || !cursor) return DRFLAC_FALSE;
+        const off_t pos = ::ftello(self->file_);
+        if (pos < 0) return DRFLAC_FALSE;
+        *cursor = static_cast<drflac_int64>(pos);
+        return DRFLAC_TRUE;
+    }
+
+    bool try_open_flac() {
+        if (!seek_abs(0)) return false;
+        drflac* f = drflac_open(&flac_on_read, &flac_on_seek, &flac_on_tell, this, nullptr);
+        if (!f) return false;
+        if (!f->channels || !supported_pcm(f->sampleRate)) {
+            drflac_close(f);
+            return false;
+        }
+        flac_ = f;
+        backend_ = Backend::flac;
+        total_frames_ = f->totalPCMFrameCount;
+        pos_frames_ = 0;
+        const double dur = (f->sampleRate > 0) ? (double(total_frames_) / double(f->sampleRate)) : 0.0;
+        info_ = {f->sampleRate, f->channels, f->bitsPerSample, dur, 5};
+        return true;
+    }
+
+    size_t read_flac(std::vector<Frame>& out, size_t max_frames) {
+        if (!flac_) return 0;
+        const unsigned ch = flac_->channels;
+        flac_pcm_buf_.resize(max_frames * ch);
+        const drflac_uint64 got = drflac_read_pcm_frames_s32(flac_, max_frames, flac_pcm_buf_.data());
+        if (!got) return 0;
+        out.resize(static_cast<size_t>(got));
+        constexpr double inv = 1.0 / 2147483648.0;
+        for (size_t i = 0; i < static_cast<size_t>(got); ++i) {
+            const double l = static_cast<double>(flac_pcm_buf_[i * ch]) * inv;
+            const double r = (ch >= 2) ? (static_cast<double>(flac_pcm_buf_[i * ch + 1]) * inv) : l;
+            out[i] = {l, r};
+        }
+        pos_frames_ += got;
+        return static_cast<size_t>(got);
+    }
+
+    bool try_open_wav() {
+        uint8_t riff[12]{};
+        if (!read_exact(riff, 12)) return false;
+        if (std::memcmp(riff, "RIFF", 4) != 0 || std::memcmp(riff + 8, "WAVE", 4) != 0) return false;
+
+        uint16_t fmt_tag = 0, ch = 0, bits = 0, align = 0;
+        uint32_t rate = 0;
+        uint64_t data_off = 0, data_sz = 0;
+        bool has_fmt = false, has_data = false;
+
+        while (!(has_fmt && has_data)) {
+            uint8_t hdr[8]{};
+            if (!read_exact(hdr, 8)) break;
+            const uint32_t sz = rd_u32_le(hdr + 4);
+            const uint64_t pos = tell_pos();
+            if (std::memcmp(hdr, "fmt ", 4) == 0 && sz >= 16) {
+                std::vector<uint8_t> buf(std::min<uint32_t>(sz, 64));
+                if (!read_exact(buf.data(), buf.size())) break;
+                fmt_tag = rd_u16_le(buf.data());
+                ch = rd_u16_le(buf.data() + 2);
+                rate = rd_u32_le(buf.data() + 4);
+                align = rd_u16_le(buf.data() + 12);
+                bits = rd_u16_le(buf.data() + 14);
+                if (fmt_tag == 0xFFFE && buf.size() >= 40) {
+                    fmt_tag = rd_u16_le(buf.data() + 24);
+                }
+                has_fmt = true;
+            } else if (std::memcmp(hdr, "data", 4) == 0) {
+                data_off = pos;
+                data_sz = sz;
+                has_data = true;
+            }
+            if (!seek_abs(pos + sz + (sz & 1u))) break;
+        }
+
+        if (!has_fmt || !has_data || !ch || !align || !supported_pcm(rate)) return false;
+        const bool is_pcm = (fmt_tag == 1) && (bits == 8 || bits == 16 || bits == 24 || bits == 32);
+        const bool is_flt = (fmt_tag == 3) && (bits == 32 || bits == 64);
+        if (!is_pcm && !is_flt) return false;
+
+        if (!seek_abs(data_off)) return false;
+        backend_ = Backend::wav;
+        data_offset_ = data_off;
+        block_align_ = align;
+        wav_is_float_ = is_flt;
+        wav_bits_ = bits;
+        wav_channels_ = ch;
+        total_frames_ = data_sz / align;
+        pos_frames_ = 0;
+        info_ = {rate, ch, bits, double(total_frames_) / double(rate), is_flt ? 2 : 1};
+        return true;
+    }
+
+    size_t read_wav(std::vector<Frame>& out, size_t max_frames) {
+        if (pos_frames_ >= total_frames_) return 0;
+        const size_t n = static_cast<size_t>(std::min<uint64_t>(max_frames, total_frames_ - pos_frames_));
+        raw_buf_.resize(n * block_align_);
+        const size_t bytes_got = std::fread(raw_buf_.data(), 1, raw_buf_.size(), file_);
+        const size_t got = bytes_got / block_align_;
+        if (!got) return 0;
+        out.resize(got);
+        const size_t bps = wav_bits_ / 8;
+        const auto decode_sample = [&](const uint8_t* p) -> double {
+            if (wav_is_float_) {
+                if (wav_bits_ == 32) { float v; std::memcpy(&v, p, 4); return double(v); }
+                double v; std::memcpy(&v, p, 8); return v;
+            }
+            if (wav_bits_ == 8) return (double(p[0]) - 128.0) / 128.0;
+            if (wav_bits_ == 16) return double(static_cast<int16_t>(rd_u16_le(p))) / 32768.0;
+            if (wav_bits_ == 24) {
+                int32_t v = int32_t(p[0]) | (int32_t(p[1]) << 8) | (int32_t(p[2]) << 16);
+                if (v & 0x800000) v |= ~0xFFFFFF;
+                return double(v) / 8388608.0;
+            }
+            return double(static_cast<int32_t>(rd_u32_le(p))) / 2147483648.0;
+        };
+        for (size_t i = 0; i < got; ++i) {
+            const uint8_t* row = raw_buf_.data() + i * block_align_;
+            const double l = decode_sample(row);
+            const double r = (wav_channels_ >= 2) ? decode_sample(row + bps) : l;
+            out[i] = {l, r};
+        }
+        pos_frames_ += got;
+        return got;
+    }
+
+    bool try_open_aiff() {
+        uint8_t form[12]{};
+        if (!read_exact(form, 12)) return false;
+        if (std::memcmp(form, "FORM", 4) != 0) return false;
+        const bool is_aifc = (std::memcmp(form + 8, "AIFC", 4) == 0);
+        if (!is_aifc && std::memcmp(form + 8, "AIFF", 4) != 0) return false;
+
+        uint16_t ch = 0, bits = 0;
+        uint32_t frames = 0, rate = 0;
+        bool little_endian = false, is_float = false;
+        uint64_t data_off = 0;
+        bool has_comm = false, has_ssnd = false;
+
+        while (!(has_comm && has_ssnd)) {
+            uint8_t hdr[8]{};
+            if (!read_exact(hdr, 8)) break;
+            const uint32_t sz = rd_u32_be(hdr + 4);
+            const uint64_t pos = tell_pos();
+            if (std::memcmp(hdr, "COMM", 4) == 0 && sz >= 18) {
+                std::vector<uint8_t> buf(std::min<uint32_t>(sz, 32));
+                if (!read_exact(buf.data(), buf.size())) break;
+                ch = rd_u16_be(buf.data());
+                frames = rd_u32_be(buf.data() + 2);
+                bits = rd_u16_be(buf.data() + 6);
+                rate = static_cast<uint32_t>(std::llround(rd_ext80_be(buf.data() + 8)));
+                if (is_aifc && buf.size() >= 22) {
+                    if (std::memcmp(buf.data() + 18, "sowt", 4) == 0) little_endian = true;
+                    else if (std::memcmp(buf.data() + 18, "fl32", 4) == 0 || std::memcmp(buf.data() + 18, "FL32", 4) == 0) is_float = true;
+                    else if (std::memcmp(buf.data() + 18, "NONE", 4) != 0) return false;
+                }
+                has_comm = true;
+            } else if (std::memcmp(hdr, "SSND", 4) == 0 && sz >= 8) {
+                uint8_t ss[8]{};
+                if (!read_exact(ss, 8)) break;
+                data_off = pos + 8 + rd_u32_be(ss);
+                has_ssnd = true;
+            }
+            if (!seek_abs(pos + sz + (sz & 1u))) break;
+        }
+        if (!has_comm || !has_ssnd || !ch || !supported_pcm(rate)) return false;
+        if (!is_float && bits != 16 && bits != 24 && bits != 32) return false;
+        if (is_float && bits != 32) return false;
+        if (!seek_abs(data_off)) return false;
+
+        backend_ = Backend::aiff;
+        data_offset_ = data_off;
+        wav_bits_ = bits;
+        wav_channels_ = ch;
+        wav_is_float_ = is_float;
+        aiff_le_ = little_endian;
+        block_align_ = static_cast<uint32_t>(ch * (bits / 8));
+        total_frames_ = frames;
+        pos_frames_ = 0;
+        info_ = {rate, ch, bits, double(total_frames_) / double(rate), 3};
+        return true;
+    }
+
+    size_t read_aiff(std::vector<Frame>& out, size_t max_frames) {
+        if (pos_frames_ >= total_frames_) return 0;
+        const size_t n = static_cast<size_t>(std::min<uint64_t>(max_frames, total_frames_ - pos_frames_));
+        raw_buf_.resize(n * block_align_);
+        const size_t got = std::fread(raw_buf_.data(), 1, raw_buf_.size(), file_) / block_align_;
+        if (!got) return 0;
+        out.resize(got);
+        const size_t bps = wav_bits_ / 8;
+        const auto decode_sample = [&](const uint8_t* p) -> double {
+            if (wav_is_float_) {
+                uint32_t u = aiff_le_ ? rd_u32_le(p) : rd_u32_be(p);
+                float v; std::memcpy(&v, &u, 4); return double(v);
+            }
+            if (wav_bits_ == 16) return double(static_cast<int16_t>(aiff_le_ ? rd_u16_le(p) : rd_u16_be(p))) / 32768.0;
+            if (wav_bits_ == 24) {
+                int32_t v = aiff_le_
+                    ? (int32_t(p[0]) | (int32_t(p[1]) << 8) | (int32_t(p[2]) << 16))
+                    : ((int32_t(p[0]) << 16) | (int32_t(p[1]) << 8) | int32_t(p[2]));
+                if (v & 0x800000) v |= ~0xFFFFFF;
+                return double(v) / 8388608.0;
+            }
+            return double(static_cast<int32_t>(aiff_le_ ? rd_u32_le(p) : rd_u32_be(p))) / 2147483648.0;
+        };
+        for (size_t i = 0; i < got; ++i) {
+            const uint8_t* row = raw_buf_.data() + i * block_align_;
+            const double l = decode_sample(row);
+            const double r = (wav_channels_ >= 2) ? decode_sample(row + bps) : l;
+            out[i] = {l, r};
+        }
+        pos_frames_ += got;
+        return got;
+    }
+
+    bool try_open_dsf() {
+        uint8_t dsd_hdr[28]{};
+        if (!read_exact(dsd_hdr, 28) || std::memcmp(dsd_hdr, "DSD ", 4) != 0) return false;
+        uint8_t fmt[52]{};
+        if (!read_exact(fmt, 52) || std::memcmp(fmt, "fmt ", 4) != 0) return false;
+        const uint32_t fmt_ver = rd_u32_le(fmt + 12);
+        const uint32_t fmt_id = rd_u32_le(fmt + 16);
+        const uint32_t ch = rd_u32_le(fmt + 24);
+        const uint32_t dsd_rate = rd_u32_le(fmt + 28);
+        const uint32_t bps = rd_u32_le(fmt + 32);
+        const uint64_t sample_count = rd_u64_le(fmt + 36);
+        const uint32_t blk_bytes = rd_u32_le(fmt + 44);
+        if (fmt_ver != 1 || fmt_id != 0 || ch < 1 || ch > 2 || !blk_bytes || blk_bytes > 65536) return false;
+        if (bps != 1 && bps != 8) return false;
+
+        uint8_t data_hdr[12]{};
+        if (!read_exact(data_hdr, 12) || std::memcmp(data_hdr, "data", 4) != 0) return false;
+
+        unsigned out_rate = 0;
+        if (dsd_rate == 2822400) out_rate = 88200;
+        else if (dsd_rate == 5644800 || dsd_rate == 11289600 || dsd_rate == 22579200) out_rate = 176400;
+        else if (dsd_rate == 3072000) out_rate = 96000;
+        else if (dsd_rate == 6144000 || dsd_rate == 12288000) out_rate = 192000;
+        else return false;
+
+        dsf_decim_ = dsd_rate / out_rate;
+        dsf_channels_ = ch;
+        dsf_block_bytes_ = blk_bytes;
+        dsf_lsb_first_ = (bps == 1);
+        dsf_total_bits_ = sample_count;
+        dsf_cur_block_ = 0;
+        dsf_bit_pos_ = 0;
+        dsf_block_loaded_ = false;
+        data_offset_ = tell_pos();
+
+        const size_t taps = std::min<size_t>(512, std::max<size_t>(128, dsf_decim_ * 4));
+        dsf_taps_.assign(taps, 0.0);
+        const double fc = 36000.0 / double(dsd_rate);
+        const double mid = 0.5 * double(taps - 1);
+        const double beta = 10.5;
+        const double inv_i0 = 1.0 / bessel_i0(beta);
+        double sum = 0.0;
+        for (size_t i = 0; i < taps; ++i) {
+            const double x = double(i) - mid;
+            const double s = (std::abs(x) < 1e-12) ? (2.0 * fc) : (std::sin(2.0 * std::numbers::pi * fc * x) / (std::numbers::pi * x));
+            const double r = (double(i) - mid) / mid;
+            const double w = bessel_i0(beta * std::sqrt(std::max(0.0, 1.0 - r * r))) * inv_i0;
+            dsf_taps_[i] = s * w;
+            sum += dsf_taps_[i];
+        }
+        const double norm = (sum > 0.0) ? (1.0 / sum) : 1.0;
+        for (double& v : dsf_taps_) v *= norm;
+
+        dsf_hist_l_.assign(taps, 0.0);
+        dsf_hist_r_.assign(taps, 0.0);
+        dsf_hist_pos_ = 0;
+        dsf_buf_.assign(size_t(blk_bytes) * ch, 0);
+
+        backend_ = Backend::dsf;
+        total_frames_ = sample_count / dsf_decim_;
+        pos_frames_ = 0;
+        info_ = {out_rate, ch, 1, double(total_frames_) / double(out_rate), 4};
+        return true;
+    }
+
+    size_t read_dsf(std::vector<Frame>& out, size_t max_frames) {
+        if (pos_frames_ >= total_frames_) return 0;
+        const size_t want = static_cast<size_t>(std::min<uint64_t>(max_frames, total_frames_ - pos_frames_));
+        out.reserve(want);
+        const size_t taps = dsf_taps_.size();
+        const size_t bits_per_blk = size_t(dsf_block_bytes_) * 8;
+
+        for (size_t f = 0; f < want; ++f) {
+            for (unsigned step = 0; step < dsf_decim_; ++step) {
+                if (!dsf_block_loaded_) {
+                    const uint64_t off = data_offset_ + dsf_cur_block_ * uint64_t(dsf_block_bytes_) * dsf_channels_;
+                    if (!seek_abs(off)) return out.size();
+                    const size_t got = std::fread(dsf_buf_.data(), 1, dsf_buf_.size(), file_);
+                    if (got < dsf_buf_.size()) {
+                        std::fill(dsf_buf_.begin() + static_cast<std::ptrdiff_t>(got), dsf_buf_.end(), 0x69);
+                    }
+                    dsf_block_loaded_ = true;
+                }
+                const size_t byte_idx = dsf_bit_pos_ >> 3;
+                const unsigned bit_idx = dsf_lsb_first_ ? (dsf_bit_pos_ & 7u) : (7u - (dsf_bit_pos_ & 7u));
+                const uint8_t bl = dsf_buf_[byte_idx];
+                const uint8_t br = (dsf_channels_ >= 2) ? dsf_buf_[dsf_block_bytes_ + byte_idx] : bl;
+                dsf_hist_l_[dsf_hist_pos_] = ((bl >> bit_idx) & 1u) ? 1.0 : -1.0;
+                dsf_hist_r_[dsf_hist_pos_] = ((br >> bit_idx) & 1u) ? 1.0 : -1.0;
+                dsf_hist_pos_ = (dsf_hist_pos_ + 1) % taps;
+                if (++dsf_bit_pos_ >= bits_per_blk) {
+                    dsf_bit_pos_ = 0;
+                    ++dsf_cur_block_;
+                    dsf_block_loaded_ = false;
+                }
+            }
+            double acc_l = 0.0, acc_r = 0.0;
+            size_t idx = dsf_hist_pos_;
+            for (size_t k = 0; k < taps; ++k) {
+                const double t = dsf_taps_[k];
+                acc_l += dsf_hist_l_[idx] * t;
+                acc_r += dsf_hist_r_[idx] * t;
+                if (++idx == taps) idx = 0;
+            }
+            out.push_back({acc_l, acc_r});
+            ++pos_frames_;
+        }
+        return out.size();
+    }
+};
+
+} // namespace dsd

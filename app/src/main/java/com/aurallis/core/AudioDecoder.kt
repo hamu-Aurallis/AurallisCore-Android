@@ -1,0 +1,306 @@
+package com.aurallis.core
+
+import android.content.Context
+import android.media.AudioFormat
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.min
+
+data class DecodedTrackInfo(
+    val sampleRate: Int,
+    val channels: Int,
+    val bitsPerSample: Int,
+    val durationSec: Double,
+    val codecLabel: String
+)
+
+/**
+ * Unified high-precision audio file decoder:
+ * - Native C++ bit-exact FP64 reader for WAV (8/16/24/32 PCM & 32/64 Float), AIFF/AIFC, and DSF (DSD64..256).
+ * - Android MediaExtractor + MediaCodec (requesting ENCODING_PCM_FLOAT on API 31+) for FLAC, MP3, M4A (ALAC/AAC), OGG, OPUS.
+ */
+class UnifiedAudioDecoder(private val context: Context) {
+    private var pfd: ParcelFileDescriptor? = null
+    private var nativeFileHandle: Long = 0L
+
+    private var extractor: MediaExtractor? = null
+    private var codec: MediaCodec? = null
+    private var inputEos = false
+    private var outputEos = false
+    private var codecPcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+    private var codecChannels = 2
+    private val leftoverFloats = FloatArray(65536)
+    private var leftoverCount = 0
+    private var leftoverOffset = 0
+
+    var info: DecodedTrackInfo = DecodedTrackInfo(44100, 2, 16, 0.0, "")
+        private set
+
+    fun open(uri: Uri, extensionHint: String): DecodedTrackInfo {
+        close()
+        val ext = extensionHint.lowercase().trimStart('.')
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: throw IllegalStateException("ファイルを開けませんでした")
+        pfd = descriptor
+
+        // Try native C++ bit-exact reader first for FLAC, WAV, AIFF, DSF (immune to Android vendor MediaCodec quirks)
+        if (ext in setOf("flac", "wav", "wave", "aif", "aiff", "aifc", "dsf") || ext.isEmpty()) {
+            val h = AurallisNative.nativeFileOpen(descriptor.fd, ext)
+            if (h != 0L) {
+                val arr = AurallisNative.nativeFileGetInfo(h)
+                if (arr != null && arr.size >= 5) {
+                    nativeFileHandle = h
+                    val codecName = when (arr[4].toInt()) {
+                        1 -> "WAV PCM"
+                        2 -> "WAV Float"
+                        3 -> "AIFF"
+                        4 -> "DSF (Native DSD)"
+                        5 -> "FLAC (Native FP64)"
+                        else -> "Native"
+                    }
+                    info = DecodedTrackInfo(
+                        sampleRate = arr[0].toInt(),
+                        channels = arr[1].toInt(),
+                        bitsPerSample = arr[2].toInt(),
+                        durationSec = arr[3],
+                        codecLabel = codecName
+                    )
+                    return info
+                } else {
+                    AurallisNative.nativeFileClose(h)
+                }
+            }
+        }
+
+        // Fallback to Android MediaExtractor + MediaCodec (FLAC, MP3, M4A/AAC/ALAC, OGG, OPUS, etc.)
+        val ex = MediaExtractor()
+        ex.setDataSource(descriptor.fileDescriptor)
+        var trackIndex = -1
+        var format: MediaFormat? = null
+        for (i in 0 until ex.trackCount) {
+            val fmt = ex.getTrackFormat(i)
+            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith("audio/")) {
+                trackIndex = i
+                format = fmt
+                break
+            }
+        }
+        if (trackIndex < 0 || format == null) {
+            ex.release()
+            throw IllegalStateException("音声トラックが見つかりません")
+        }
+
+        ex.selectTrack(trackIndex)
+        val mime = format.getString(MediaFormat.KEY_MIME)!!
+        val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
+        val bits = if (format.containsKey("bits-per-sample")) format.getInteger("bits-per-sample") else 0
+
+        val mc = MediaCodec.createDecoderByType(mime)
+        mc.configure(format, null, null, 0)
+        mc.start()
+
+        extractor = ex
+        codec = mc
+        inputEos = false
+        outputEos = false
+        codecChannels = channels
+        codecPcmEncoding = try {
+            val outFmt = mc.outputFormat
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                AudioFormat.ENCODING_PCM_16BIT
+            }
+        } catch (_: Throwable) {
+            AudioFormat.ENCODING_PCM_16BIT
+        }
+        leftoverCount = 0
+        leftoverOffset = 0
+
+        val niceCodec = when {
+            mime.contains("flac") -> "FLAC"
+            mime.contains("mpeg") -> "MP3"
+            mime.contains("mp4a") -> "AAC/M4A"
+            mime.contains("alac") -> "ALAC"
+            mime.contains("vorbis") -> "OGG"
+            mime.contains("opus") -> "OPUS"
+            else -> mime.removePrefix("audio/").uppercase()
+        }
+        info = DecodedTrackInfo(
+            sampleRate = sampleRate,
+            channels = channels,
+            bitsPerSample = if (bits > 0) bits else 16,
+            durationSec = durationUs / 1_000_000.0,
+            codecLabel = niceCodec
+        )
+        return info
+    }
+
+    fun seek(seconds: Double) {
+        val clamped = seconds.coerceIn(0.0, info.durationSec.coerceAtLeast(0.0))
+        if (nativeFileHandle != 0L) {
+            AurallisNative.nativeFileSeek(nativeFileHandle, clamped)
+            return
+        }
+        val ex = extractor ?: return
+        val mc = codec ?: return
+        ex.seekTo((clamped * 1_000_000.0).toLong(), MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        mc.flush()
+        inputEos = false
+        outputEos = false
+        leftoverCount = 0
+        leftoverOffset = 0
+    }
+
+    /**
+     * Reads up to [maxFrames] stereo float32 frames into [outStereo] (length >= maxFrames * 2).
+     * Returns number of frames written, or 0 on EOF.
+     */
+    fun readStereoFloat(outStereo: FloatArray, maxFrames: Int): Int {
+        if (nativeFileHandle != 0L) {
+            return AurallisNative.nativeFileReadFloat(nativeFileHandle, outStereo, maxFrames)
+        }
+
+        val ex = extractor ?: return 0
+        val mc = codec ?: return 0
+        var writtenFrames = 0
+
+        // First drain any leftover decoded floats
+        if (leftoverOffset < leftoverCount) {
+            val availFrames = (leftoverCount - leftoverOffset) / 2
+            val take = min(availFrames, maxFrames)
+            System.arraycopy(leftoverFloats, leftoverOffset, outStereo, 0, take * 2)
+            leftoverOffset += take * 2
+            writtenFrames += take
+            if (leftoverOffset >= leftoverCount) {
+                leftoverOffset = 0
+                leftoverCount = 0
+            }
+            if (writtenFrames >= maxFrames) return writtenFrames
+        }
+
+        val bufInfo = MediaCodec.BufferInfo()
+        var stallCount = 0
+        while (writtenFrames < maxFrames && !outputEos && stallCount < 64) {
+            if (!inputEos) {
+                val inIdx = mc.dequeueInputBuffer(4000)
+                if (inIdx >= 0) {
+                    val inBuf = mc.getInputBuffer(inIdx)!!
+                    val sz = ex.readSampleData(inBuf, 0)
+                    if (sz < 0) {
+                        mc.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputEos = true
+                    } else {
+                        mc.queueInputBuffer(inIdx, 0, sz, ex.sampleTime, 0)
+                        ex.advance()
+                    }
+                }
+            }
+
+            val outIdx = mc.dequeueOutputBuffer(bufInfo, 8000)
+            when {
+                outIdx >= 0 -> {
+                    stallCount = 0
+                    val outBuf = mc.getOutputBuffer(outIdx)
+                    if (outBuf != null && bufInfo.size > 0) {
+                        outBuf.position(bufInfo.offset)
+                        outBuf.limit(bufInfo.offset + bufInfo.size)
+                        writtenFrames += decodeMediaCodecBuffer(outBuf, outStereo, writtenFrames, maxFrames)
+                    }
+                    mc.releaseOutputBuffer(outIdx, false)
+                    if ((bufInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        outputEos = true
+                    }
+                }
+                outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    val fmt = mc.outputFormat
+                    if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        codecChannels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && fmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        codecPcmEncoding = fmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                    }
+                }
+                else -> {
+                    stallCount++
+                }
+            }
+        }
+        return writtenFrames
+    }
+
+    private fun decodeMediaCodecBuffer(
+        buf: ByteBuffer,
+        outStereo: FloatArray,
+        startFrames: Int,
+        maxFrames: Int
+    ): Int {
+        buf.order(ByteOrder.LITTLE_ENDIAN)
+        val ch = codecChannels.coerceAtLeast(1)
+        val bytesPerSample = when (codecPcmEncoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> 4
+            AudioFormat.ENCODING_PCM_32BIT -> 4
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+            else -> 2
+        }
+        val frameBytes = bytesPerSample * ch
+        val totalFrames = buf.remaining() / frameBytes
+        var written = 0
+
+        fun readOneSample(): Float = when (codecPcmEncoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> buf.float
+            AudioFormat.ENCODING_PCM_32BIT -> buf.int / 2147483648.0f
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                val b0 = buf.get().toInt() and 0xFF
+                val b1 = buf.get().toInt() and 0xFF
+                val b2 = buf.get().toInt() and 0xFF
+                var v = b0 or (b1 shl 8) or (b2 shl 16)
+                if ((v and 0x800000) != 0) v = v or -0x1000000
+                v / 8388608.0f
+            }
+            else -> buf.short / 32768.0f
+        }
+
+        for (i in 0 until totalFrames) {
+            val l = readOneSample()
+            val r = if (ch >= 2) readOneSample() else l
+            for (c in 2 until ch) readOneSample()
+
+            if (startFrames + written < maxFrames) {
+                val idx = (startFrames + written) * 2
+                outStereo[idx] = l
+                outStereo[idx + 1] = r
+                written++
+            } else if (leftoverCount + 2 <= leftoverFloats.size) {
+                leftoverFloats[leftoverCount++] = l
+                leftoverFloats[leftoverCount++] = r
+            }
+        }
+        return written
+    }
+
+    fun close() {
+        if (nativeFileHandle != 0L) {
+            AurallisNative.nativeFileClose(nativeFileHandle)
+            nativeFileHandle = 0L
+        }
+        try { codec?.stop() } catch (_: Throwable) {}
+        try { codec?.release() } catch (_: Throwable) {}
+        codec = null
+        try { extractor?.release() } catch (_: Throwable) {}
+        extractor = null
+        try { pfd?.close() } catch (_: Throwable) {}
+        pfd = null
+        leftoverCount = 0
+        leftoverOffset = 0
+    }
+}

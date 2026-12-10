@@ -1,0 +1,19 @@
+# Internal handoff & signing secrets (NEVER commit!)
+NEXT_CHAT_HANDOFF.md
+signing.properties
+*.jks
+*.keystore
+*.p12
+local.properties
+
+# Build outputs & Gradle / NDK / IDE caches
+dist/
+build/
+app/build/
+app/.cxx/
+.gradle/
+.kotlin/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

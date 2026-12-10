@@ -1,0 +1,243 @@
+package com.aurallis.core
+
+import android.net.Uri
+
+data class TrackItem(
+    val uri: Uri,
+    val title: String,
+    val artist: String = "",
+    val album: String = "",
+    val fileName: String = title,
+    val extension: String = "",
+    val albumId: Long = 0L,
+    val folderName: String = "",
+    val relativePath: List<String> = emptyList(), // Folder hierarchy relative to root folder
+    val trackNumber: Int = 0,
+    val durationMs: Long = 0L,
+    val sampleRate: Int = 0,
+    val bitsPerSample: Int = 0
+) {
+    val isHiRes: Boolean
+        get() = extension.lowercase() == "dsf" ||
+            sampleRate > 48000 ||
+            bitsPerSample >= 24
+
+    val stableKey: String
+        get() = if (relativePath.isNotEmpty()) {
+            relativePath.joinToString("/") + "/" + fileName
+        } else {
+            uri.toString()
+        }
+}
+
+const val FAVORITES_PLAYLIST_ID = "__favorites__"
+
+enum class RepeatMode(val id: Int, val label: String) {
+    OFF(0, "リピート OFF"),
+    ALL(1, "全曲リピート"),
+    ONE(2, "1曲リピート")
+}
+
+data class UserPlaylist(
+    val id: String,
+    val name: String,
+    val trackKeys: List<String>,
+    val isFavorites: Boolean = false
+)
+
+data class UndoBannerState(
+    val message: String,
+    val token: Long = System.currentTimeMillis()
+)
+
+data class AlbumGroup(
+    val name: String,
+    val artist: String,
+    val coverTrack: TrackItem,
+    val trackIndices: List<Int>,
+    val isHiRes: Boolean = false
+)
+
+data class ArtistGroup(
+    val name: String,
+    val coverTrack: TrackItem,
+    val trackIndices: List<Int>
+)
+
+data class FolderGroup(
+    val name: String,
+    val coverTrack: TrackItem,
+    val trackIndices: List<Int>
+)
+
+enum class OutputMode(val id: Int, val label: String) {
+    PCM(AurallisNative.MODE_PCM, "PCM (FP64)"),
+    DOP_DSD64(AurallisNative.MODE_DOP_DSD64, "DoP DSD64 (176.4/192k)"),
+    DOP_DSD128(AurallisNative.MODE_DOP_DSD128, "DoP DSD128 (352.8/384k)"),
+    DOP_DSD256(AurallisNative.MODE_DOP_DSD256, "DoP DSD256 (705.6/768k)"),
+    NATIVE_DSD64(AurallisNative.MODE_NATIVE_DSD64, "Native DSD64 [UAC2 RAW]"),
+    NATIVE_DSD128(AurallisNative.MODE_NATIVE_DSD128, "Native DSD128 [UAC2 RAW]"),
+    NATIVE_DSD256(AurallisNative.MODE_NATIVE_DSD256, "Native DSD256 [UAC2 RAW]")
+}
+
+enum class TargetRateMode(val mult: Int, val label: String) {
+    NATIVE(0, "Native (1x)"),
+    X2(2, "2x (88.2 / 96 kHz)"),
+    X4(4, "4x (176.4 / 192 kHz) ★Organic"),
+    X8(8, "8x (352.8 / 384 kHz) [USB UAC2]"),
+    X16(16, "16x (705.6 / 768 kHz) [USB UAC2]")
+}
+
+enum class OrganicTopology(val id: String, val label: String, val desc: String, val recDrive: Double, val recIron: Double, val recHarmonic: Double) {
+    WARM("aura-tube-warm", "SET 真空管 (Warm)", "直熱三極管風・豊かなH2の艶と温かみ", 45.0, 40.0, 45.0),
+    RICH("aura-tube-rich", "POWER 真空管 (Rich)", "A級パワー管＋大型鉄芯トランス風・立体感と太さ", 50.0, 55.0, 55.0),
+    CLASS_A("aura-classa-pure", "純A級半導体 (Pure)", "ディスクリート純A級・超低IMDと高透明感", 50.0, 35.0, 45.0)
+}
+
+data class OrganicSettings(
+    val enabled: Boolean = false,
+    val topology: OrganicTopology = OrganicTopology.WARM,
+    val drive: Double = 45.0,
+    val iron: Double = 40.0,
+    val harmonic: Double = 45.0,
+    val voicing: Boolean = true
+)
+
+data class PeqBandState(
+    val enabled: Boolean = true,
+    val type: Int = 0, // 0=Peak, 1=LowShelf, 2=HighShelf, 3=LowPass, 4=HighPass
+    val freqHz: Double = 1000.0,
+    val gainDb: Double = 0.0,
+    val q: Double = 1.0
+)
+
+data class PreDspSettings(
+    val peqEnabled: Boolean = false,
+    val peqPreampDb: Double = 0.0,
+    val bands: List<PeqBandState> = defaultPeqBands(),
+    val crossfeedMode: Int = 1, // 0=BS2B, 1=ITD
+    val crossfeedLevel: Int = 0, // 0..10
+    val loudnessEnabled: Boolean = false,
+    val loudnessBassDb: Double = 6.0,
+    val loudnessTrebleDb: Double = 4.0,
+    val loudnessVolRefDb: Double = -5.0,
+    val nosSincComp: Boolean = false,
+    val balanceDb: Double = 0.0,
+    val invertPolarity: Boolean = false
+) {
+    companion object {
+        fun defaultPeqBands(): List<PeqBandState> = listOf(
+            PeqBandState(true, 1, 32.0, 0.0, 0.71),
+            PeqBandState(true, 0, 63.0, 0.0, 1.0),
+            PeqBandState(true, 0, 125.0, 0.0, 1.0),
+            PeqBandState(true, 0, 250.0, 0.0, 1.0),
+            PeqBandState(true, 0, 500.0, 0.0, 1.0),
+            PeqBandState(true, 0, 1000.0, 0.0, 1.0),
+            PeqBandState(true, 0, 2000.0, 0.0, 1.0),
+            PeqBandState(true, 0, 4000.0, 0.0, 1.0),
+            PeqBandState(true, 0, 8000.0, 0.0, 1.0),
+            PeqBandState(true, 2, 12000.0, 0.0, 0.71),
+            PeqBandState(false, 0, 6000.0, 0.0, 2.0),
+            PeqBandState(false, 0, 16000.0, 0.0, 1.0)
+        )
+    }
+}
+
+data class DspSettings(
+    val outputMode: OutputMode = OutputMode.PCM,
+    val targetRateMode: TargetRateMode = TargetRateMode.X4,
+    val filterName: String = "aura-dpss-gauss-medium",
+    val modulatorName: String = "sdm7-balanced",
+    val pcmShaperName: String = "shaper-9",
+    val volumeDb: Double = -6.0,
+    val maxVolumeDb: Double = -3.0, // Blast protection ceiling (-40.0 .. 0.0 dB)
+    val muted: Boolean = false,
+    val safeHeadroom: Boolean = true,
+    val useDirectUsbDriver: Boolean = true,
+    val organic: OrganicSettings = OrganicSettings(),
+    val preDsp: PreDspSettings = PreDspSettings()
+)
+
+data class PlaybackUiState(
+    val tracks: List<TrackItem> = emptyList(),
+    val currentIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val isPaused: Boolean = false,
+    val positionSec: Double = 0.0,
+    val durationSec: Double = 0.0,
+    val inputInfo: String = "停止中",
+    val outputInfo: String = "-",
+    val compactInputInfo: String = "",
+    val compactOutputInfo: String = "",
+    val isNativePassthrough: Boolean = false,
+    val currentTrackHiRes: Boolean = false,
+    val bitPerfectActive: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val shuffleEnabled: Boolean = false,
+    val playlists: List<UserPlaylist> = listOf(
+        UserPlaylist(FAVORITES_PLAYLIST_ID, "お気に入り", emptyList(), isFavorites = true)
+    ),
+    val favoriteKeys: Set<String> = emptySet(),
+    val undoBanner: UndoBannerState? = null,
+    val rtSpeed: Double = 0.0,
+    val peakDbtp: Double = -120.0,
+    val grDb: Double = 0.0,
+    val firTaps: Int = 0,
+    val usbUnderruns: Long = 0L,
+    val usbIoDrains: Long = 0L,
+    val usbIsoErrors: Long = 0L,
+    val usbMaxGapMs: Long = 0L,
+    val usbMinInFlight: Long = 0L,
+    val usbPrimedUrbs: Long = 0L,
+    val errorMessage: String? = null,
+    val selfTestReport: String? = null,
+    val audioDiagReport: String? = null,
+    val usbDacName: String? = null,
+    val usbPermissionGranted: Boolean = false,
+    val savedFolderLabel: String? = null,
+    val isScanning: Boolean = false
+)
+
+data class SpectrumTelemetry(
+    val levelL: Int = 0,
+    val levelR: Int = 0,
+    val bands: List<Int> = List(32) { 0 },
+    val dbLx10: Int = -999,
+    val dbRx10: Int = -999,
+    val ovrMask: Int = 0
+)
+
+object PresetCatalog {
+    // Lightweight & mid-weight mobile-safe filters (4M taps excluded)
+    val filters = listOf(
+        "aura-dpss-gauss-medium" to "aura-dpss-gauss-medium (バランス・軽量)",
+        "aura-apod-minimax-Linear" to "aura-apod-minimax-Linear (直線位相)",
+        "aura-apod-minimax-Inter" to "aura-apod-minimax-Inter (中間位相)",
+        "aura-apod-minimax-Min" to "aura-apod-minimax-Min (最小位相)",
+        "aura-dpss-gauss-long" to "aura-dpss-gauss-long (高精度)",
+        "aura-hires-clean-Inter" to "aura-hires-clean-Inter (ハイレゾ最適)",
+        "aura-analog-asym-transient" to "aura-analog-asym-transient (アナログ過渡)",
+        "aura-analog-nonring-gauss" to "aura-analog-nonring-gauss (ノンリンギング)",
+        "aura-analog-adaptive-transient" to "aura-analog-adaptive-transient (非LTI適応)",
+        "casc-sinc-short-Linear" to "casc-sinc-short-Linear (超軽量)"
+    )
+
+    // Lightweight SDM5/SDM7 modulators (Trellis / 512x excluded)
+    val modulators = listOf(
+        "sdm7-balanced" to "SDM7 Balanced (推奨)",
+        "sdm7-light" to "SDM7 Light (省電力)",
+        "sdm7-ultra-light" to "SDM7 Ultra-Light (最軽量)",
+        "sdm7-precision" to "SDM7 Precision (高精度)",
+        "sdm5-balanced" to "SDM5 Balanced (5次・軽量)",
+        "sdm5-light" to "SDM5 Light (5次・省電力)"
+    )
+
+    val pcmShapers = listOf(
+        "shaper-9" to "9th-Order Shaper (176.4k+)",
+        "shaper-15" to "15th-Order Ultra (352.8k+)",
+        "shaper-5" to "5th-Order Audio-Band",
+        "shaped-tpdf" to "Shaped TPDF",
+        "tpdf" to "TPDF Dither",
+        "none" to "None"
+    )
+}
