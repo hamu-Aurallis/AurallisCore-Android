@@ -85,6 +85,7 @@ private fun AurallisRootApp() {
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0=PLAYER, 1=HOME, 2=PEQ/DSP
     var showNowPlaying by remember { mutableStateOf(false) }
+    var showSmbDialog by remember { mutableStateOf(false) }
 
     // Hoisted across tab switches so PLAYER view/scroll/folder, HOME scroll, and PEQ scroll NEVER reset!
     val playerLibraryState = rememberPlayerLibraryState()
@@ -160,7 +161,9 @@ private fun AurallisRootApp() {
     Box(modifier = Modifier.fillMaxSize().background(AurallisColors.BgChassis)) {
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = !showNowPlaying,
+            // Default OFF when closed so left-edge back swipe never accidentally opens the drawer;
+            // still allows swiping closed once opened via ≡, or opening via swipe when enabled in settings.
+            gesturesEnabled = !showNowPlaying && (settings.drawerSwipeEnabled || !drawerState.isClosed),
             drawerContent = {
                 SettingsDrawerContent(
                     uiState = uiState,
@@ -168,7 +171,8 @@ private fun AurallisRootApp() {
                     onCloseDrawer = { scope.launch { drawerState.close() } },
                     onScanLibrary = { requestLibraryScan() },
                     onPickFolder = { openFolderLauncher.launch(null) },
-                    onPickFile = { openFileLauncher.launch(arrayOf("audio/*", "application/octet-stream")) }
+                    onPickFile = { openFileLauncher.launch(arrayOf("audio/*", "application/octet-stream")) },
+                    onOpenSmb = { showSmbDialog = true }
                 )
             }
         ) {
@@ -248,10 +252,12 @@ private fun AurallisRootApp() {
                     when (selectedTab) {
                         0 -> PlayerLibraryScreen(
                             uiState = uiState,
+                            settings = settings,
                             libraryState = playerLibraryState,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onScanLibrary = { requestLibraryScan() },
-                            onPickFolder = { openFolderLauncher.launch(null) }
+                            onPickFolder = { openFolderLauncher.launch(null) },
+                            onOpenSmb = { showSmbDialog = true }
                         )
                         1 -> HomeControlTab(
                             uiState = uiState,
@@ -343,6 +349,13 @@ private fun AurallisRootApp() {
                     )
                 }
             }
+        }
+
+        if (showSmbDialog) {
+            SmbLibraryDialog(
+                uiState = uiState,
+                onDismiss = { showSmbDialog = false }
+            )
         }
     }
 }
@@ -731,6 +744,9 @@ private fun PeqDspControlTab(
     onOpenDrawer: () -> Unit
 ) {
     val pre = settings.preDsp
+    var selectedBand by remember { mutableIntStateOf(0) }
+    var showDetailSettings by remember { mutableStateOf(false) }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -759,179 +775,133 @@ private fun PeqDspControlTab(
         }
         HorizontalDivider(color = AurallisColors.BorderSubtle)
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            AurallisCard(title = "12バンド FP64 パラメトリック EQ") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = pre.peqEnabled,
-                            onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(peqEnabled = it)) }
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (pre.peqEnabled) "PEQ ACTIVE" else "PEQ BYPASS",
-                            color = if (pre.peqEnabled) AurallisColors.GoldBright else AurallisColors.TextMuted,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            AudioPlaybackEngine.updatePreDsp(
-                                pre.copy(peqPreampDb = 0.0, bands = PreDspSettings.defaultPeqBands())
-                            )
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text("フラット", fontSize = 11.sp, color = AurallisColors.Gold) }
-                }
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val pinGraphTop = maxHeight >= 460.dp
 
-                GoldSlider("プリアンプ (dB)", pre.peqPreampDb, -12.0..6.0, "%+.1f dB") {
-                    AudioPlaybackEngine.updatePreDsp(pre.copy(peqPreampDb = (it * 2).roundToInt() / 2.0))
-                }
-
-                HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 6.dp))
-
-                pre.bands.forEachIndexed { idx, band ->
-                    val typeTag = when (band.type) {
-                        1 -> "LS"
-                        2 -> "HS"
-                        else -> "PK"
-                    }
-                    val freqStr = if (band.freqHz >= 1000.0) String.format("%.1fk", band.freqHz / 1000.0) else "${band.freqHz.toInt()}Hz"
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (pinGraphTop) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(AurallisColors.BgChassis)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Checkbox(
-                            checked = band.enabled,
-                            onCheckedChange = { en ->
-                                val next = pre.bands.toMutableList()
-                                next[idx] = band.copy(enabled = en)
-                                AudioPlaybackEngine.updatePreDsp(pre.copy(bands = next))
-                            }
-                        )
-                        Text(
-                            text = "$typeTag $freqStr",
-                            color = if (band.enabled) AurallisColors.TextPrimary else AurallisColors.TextMuted,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.width(66.dp)
-                        )
-                        Slider(
-                            value = band.gainDb.toFloat(),
-                            onValueChange = { v ->
-                                val stepped = (v * 2f).roundToInt() / 2.0
-                                val next = pre.bands.toMutableList()
-                                next[idx] = band.copy(gainDb = stepped)
-                                AudioPlaybackEngine.updatePreDsp(pre.copy(bands = next))
-                            },
-                            valueRange = -12f..12f,
-                            enabled = band.enabled,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = String.format("%+.1f", band.gainDb),
-                            color = if (band.gainDb != 0.0 && band.enabled) AurallisColors.GoldBright else AurallisColors.TextMuted,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.width(42.dp)
+                        PeqResponseGraph(
+                            pre = pre,
+                            selectedBand = selectedBand,
+                            onSelectBand = { selectedBand = it }
                         )
                     }
+                    HorizontalDivider(color = AurallisColors.BorderSubtle, thickness = 0.5.dp)
                 }
-            }
 
-            AurallisCard(title = "クロスフィード ＆ ISO 226 ラウドネス ＆ その他 DSP") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    listOf(0 to "BS2B 標準", 1 to "ITD 高度").forEach { (mode, label) ->
-                        val sel = pre.crossfeedMode == mode
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (sel) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
-                                .border(1.dp, if (sel) AurallisColors.Gold else AurallisColors.BorderSubtle, RoundedCornerShape(8.dp))
-                                .clickable { AudioPlaybackEngine.updatePreDsp(pre.copy(crossfeedMode = mode)) }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
+                    if (!pinGraphTop) {
+                        PeqResponseGraph(
+                            pre = pre,
+                            selectedBand = selectedBand,
+                            onSelectBand = { selectedBand = it }
+                        )
+                    }
+
+                    PeqBandsControlCard(
+                        pre = pre,
+                        selectedBand = selectedBand,
+                        showDetailSettings = showDetailSettings,
+                        onSelectBand = { selectedBand = it },
+                        onToggleDetailSettings = { showDetailSettings = !showDetailSettings },
+                        onUpdatePreDsp = { AudioPlaybackEngine.updatePreDsp(it) }
+                    )
+
+                    AurallisCard(title = "クロスフィード ＆ ISO 226 ラウドネス ＆ その他 DSP") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = label,
-                                color = if (sel) AurallisColors.GoldBright else AurallisColors.TextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                            listOf(0 to "BS2B 標準", 1 to "ITD 高度").forEach { (mode, label) ->
+                                val sel = pre.crossfeedMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (sel) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                                        .border(1.dp, if (sel) AurallisColors.Gold else AurallisColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                        .clickable { AudioPlaybackEngine.updatePreDsp(pre.copy(crossfeedMode = mode)) }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (sel) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        GoldSlider("クロスフィード強度 (0=OFF)", pre.crossfeedLevel.toDouble(), 0.0..10.0, "%.0f") {
+                            AudioPlaybackEngine.updatePreDsp(pre.copy(crossfeedLevel = it.roundToInt()))
+                        }
+
+                        HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("ISO 226 ダイナミック・ラウドネス", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                            Switch(
+                                checked = pre.loudnessEnabled,
+                                onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessEnabled = it)) }
                             )
                         }
-                    }
-                }
-                GoldSlider("クロスフィード強度 (0=OFF)", pre.crossfeedLevel.toDouble(), 0.0..10.0, "%.0f") {
-                    AudioPlaybackEngine.updatePreDsp(pre.copy(crossfeedLevel = it.roundToInt()))
-                }
+                        if (pre.loudnessEnabled) {
+                            GoldSlider("Bass 最大ブースト (95Hz)", pre.loudnessBassDb, 0.0..10.0, "+%.1f dB") {
+                                AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessBassDb = (it * 2).roundToInt() / 2.0))
+                            }
+                            GoldSlider("Treble 最大ブースト (9.5kHz)", pre.loudnessTrebleDb, 0.0..10.0, "+%.1f dB") {
+                                AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessTrebleDb = (it * 2).roundToInt() / 2.0))
+                            }
+                            GoldSlider("基準音量 Vol-Ref", pre.loudnessVolRefDb, -40.0..0.0, "%.0f dB") {
+                                AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessVolRefDb = it.roundToInt().toDouble()))
+                            }
+                        }
 
-                HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 6.dp))
+                        HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 6.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("ISO 226 ダイナミック・ラウドネス", color = AurallisColors.TextPrimary, fontSize = 13.sp)
-                    Switch(
-                        checked = pre.loudnessEnabled,
-                        onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessEnabled = it)) }
-                    )
-                }
-                if (pre.loudnessEnabled) {
-                    GoldSlider("Bass 最大ブースト (95Hz)", pre.loudnessBassDb, 0.0..10.0, "+%.1f dB") {
-                        AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessBassDb = (it * 2).roundToInt() / 2.0))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("NOS DAC 逆 Sinc 高域補償", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                            Switch(
+                                checked = pre.nosSincComp,
+                                onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(nosSincComp = it)) }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("極性反転（180°）", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                            Switch(
+                                checked = pre.invertPolarity,
+                                onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(invertPolarity = it)) }
+                            )
+                        }
+                        GoldSlider("L/R バランス", pre.balanceDb, -6.0..6.0, "%+.1f dB") {
+                            AudioPlaybackEngine.updatePreDsp(pre.copy(balanceDb = (it * 2).roundToInt() / 2.0))
+                        }
                     }
-                    GoldSlider("Treble 最大ブースト (9.5kHz)", pre.loudnessTrebleDb, 0.0..10.0, "+%.1f dB") {
-                        AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessTrebleDb = (it * 2).roundToInt() / 2.0))
-                    }
-                    GoldSlider("基準音量 Vol-Ref", pre.loudnessVolRefDb, -40.0..0.0, "%.0f dB") {
-                        AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessVolRefDb = it.roundToInt().toDouble()))
-                    }
-                }
-
-                HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 6.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("NOS DAC 逆 Sinc 高域補償", color = AurallisColors.TextPrimary, fontSize = 13.sp)
-                    Switch(
-                        checked = pre.nosSincComp,
-                        onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(nosSincComp = it)) }
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("極性反転（180°）", color = AurallisColors.TextPrimary, fontSize = 13.sp)
-                    Switch(
-                        checked = pre.invertPolarity,
-                        onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(invertPolarity = it)) }
-                    )
-                }
-                GoldSlider("L/R バランス", pre.balanceDb, -6.0..6.0, "%+.1f dB") {
-                    AudioPlaybackEngine.updatePreDsp(pre.copy(balanceDb = (it * 2).roundToInt() / 2.0))
                 }
             }
         }

@@ -64,6 +64,10 @@ object AudioPlaybackEngine {
     private val shuffleHistory = ArrayDeque<Int>()
     @Volatile private var undoAction: (() -> Unit)? = null
     private val undoTokenCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private val sourceTracksCache = java.util.concurrent.ConcurrentHashMap<String, List<TrackItem>>()
+    private const val MEDIA_STORE_SOURCE_ID = "__mediastore__"
+    private const val PREF_LOCAL_FOLDERS_JSON = "local_folders_json_v1"
+    private const val PREF_PRE_DSP_JSON = "pre_dsp_json_v1"
 
     private interface AudioSink {
         fun start()
@@ -145,7 +149,7 @@ object AudioPlaybackEngine {
             UsbAudioManager.register(appContext!!) { refreshUsbState() }
             refreshUsbState()
             startTelemetryLoop()
-            autoLoadSavedFolder(appContext!!)
+            autoLoadSavedLibrary(appContext!!)
         } else {
             refreshUsbState()
         }
@@ -164,6 +168,8 @@ object AudioPlaybackEngine {
         val shaper = prefs.getString("pcmShaperName", "shaper-9") ?: "shaper-9"
         val safeHr = prefs.getBoolean("safeHeadroom", true)
         val directUsb = prefs.getBoolean("useDirectUsbDriver", true)
+        val drawerSwipe = prefs.getBoolean("drawerSwipeEnabled", false)
+        val albumCols = prefs.getInt("albumGridColumns", 2).coerceIn(2, 6)
         val orgEn = prefs.getBoolean("orgEnabled", false)
         val orgTopoId = prefs.getString("orgTopo", OrganicTopology.WARM.id) ?: OrganicTopology.WARM.id
         val orgTopo = OrganicTopology.entries.firstOrNull { it.id == orgTopoId } ?: OrganicTopology.WARM
@@ -177,6 +183,14 @@ object AudioPlaybackEngine {
         val shuffleEnabled = prefs.getBoolean("shuffleEnabled", false)
         val playlists = loadPlaylistsFromPrefs(prefs)
         val favKeys = playlists.firstOrNull { it.isFavorites }?.trackKeys?.toSet() ?: emptySet()
+        val smbServers = SmbClientManager.loadSavedServers(ctx)
+        val localFolders = loadLocalFoldersWithMigration(ctx, prefs)
+        val mediaStoreEnabled = prefs.getBoolean(
+            "mediaStoreEnabled",
+            prefs.getString("activeLibraryMode", "folder") == "mediastore"
+        )
+        val preDsp = loadPreDspFromPrefs(prefs)
+        val activeSmbId = smbServers.firstOrNull { it.enabled }?.id
 
         _settings.value = DspSettings(
             outputMode = outMode,
@@ -189,7 +203,10 @@ object AudioPlaybackEngine {
             muted = false,
             safeHeadroom = safeHr,
             useDirectUsbDriver = directUsb,
-            organic = OrganicSettings(orgEn, orgTopo, orgDrive, orgIron, orgHarm, orgVoicing)
+            drawerSwipeEnabled = drawerSwipe,
+            albumGridColumns = albumCols,
+            organic = OrganicSettings(orgEn, orgTopo, orgDrive, orgIron, orgHarm, orgVoicing),
+            preDsp = preDsp
         )
         _uiState.update {
             it.copy(
@@ -197,9 +214,174 @@ object AudioPlaybackEngine {
                 repeatMode = repeatMode,
                 shuffleEnabled = shuffleEnabled,
                 playlists = playlists,
-                favoriteKeys = favKeys
+                favoriteKeys = favKeys,
+                localFolders = localFolders,
+                mediaStoreEnabled = mediaStoreEnabled,
+                smbServers = smbServers,
+                activeSmbServerId = activeSmbId
             )
         }
+    }
+
+    private fun loadLocalFoldersWithMigration(
+        ctx: Context,
+        prefs: android.content.SharedPreferences
+    ): List<LocalFolderConfig> {
+        val result = mutableListOf<LocalFolderConfig>()
+        val raw = prefs.getString(PREF_LOCAL_FOLDERS_JSON, null)
+        var hadExplicitList = false
+        if (!raw.isNullOrBlank()) {
+            hadExplicitList = true
+            try {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").ifBlank { "dir_" + UUID.randomUUID().toString().take(8) }
+                    val uri = o.optString("uri", "")
+                    if (uri.isBlank()) continue
+                    val label = o.optString("label", "").ifBlank { "音楽フォルダ" }
+                    val enabled = o.optBoolean("enabled", true)
+                    if (result.none { it.uriString == uri }) {
+                        result.add(LocalFolderConfig(id = id, uriString = uri, label = label, enabled = enabled))
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
+        // Migrate legacy single savedFolderUri (v0.9.1 and earlier) on upgrade
+        if (!hadExplicitList) {
+            val legacyUri = prefs.getString("savedFolderUri", null)
+            val legacyLabel = prefs.getString("savedFolderLabel", null)?.removePrefix("NAS: ")?.takeIf { it.isNotBlank() }
+            val legacyMode = prefs.getString("activeLibraryMode", "folder")
+            if (!legacyUri.isNullOrBlank() && result.none { it.uriString == legacyUri }) {
+                val label = legacyLabel ?: runCatching {
+                    DocumentFile.fromTreeUri(ctx, Uri.parse(legacyUri))?.name
+                }.getOrNull() ?: "音楽フォルダ"
+                result.add(
+                    LocalFolderConfig(
+                        id = "dir_" + UUID.randomUUID().toString().take(8),
+                        uriString = legacyUri,
+                        label = label,
+                        enabled = (legacyMode == "folder")
+                    )
+                )
+            }
+            // Recover persisted SAF folder permissions automatically after update if prefs were empty
+            val persisted = try {
+                ctx.contentResolver.persistedUriPermissions.filter {
+                    it.isReadPermission && it.uri.toString().contains("/tree/")
+                }
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            for (perm in persisted) {
+                val uStr = perm.uri.toString()
+                if (result.none { it.uriString == uStr }) {
+                    val name = runCatching { DocumentFile.fromTreeUri(ctx, perm.uri)?.name }.getOrNull() ?: "音楽フォルダ"
+                    result.add(
+                        LocalFolderConfig(
+                            id = "dir_" + UUID.randomUUID().toString().take(8),
+                            uriString = uStr,
+                            label = name,
+                            enabled = (legacyMode != "smb" && legacyMode != "mediastore")
+                        )
+                    )
+                }
+            }
+            if (result.isNotEmpty()) {
+                persistLocalFolders(ctx, result)
+            }
+        }
+        return result
+    }
+
+    private fun persistLocalFolders(ctx: Context, folders: List<LocalFolderConfig>) {
+        try {
+            val arr = JSONArray()
+            for (f in folders) {
+                val o = JSONObject()
+                o.put("id", f.id)
+                o.put("uri", f.uriString)
+                o.put("label", f.label)
+                o.put("enabled", f.enabled)
+                arr.put(o)
+            }
+            ctx.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE).edit()
+                .putString(PREF_LOCAL_FOLDERS_JSON, arr.toString())
+                .commit()
+        } catch (_: Throwable) {}
+    }
+
+    private fun loadPreDspFromPrefs(prefs: android.content.SharedPreferences): PreDspSettings {
+        val raw = prefs.getString(PREF_PRE_DSP_JSON, null) ?: return PreDspSettings()
+        return try {
+            val o = JSONObject(raw)
+            val defaults = PreDspSettings.defaultPeqBands()
+            val bandsArr = o.optJSONArray("bands")
+            val bands = if (bandsArr != null && bandsArr.length() == defaults.size) {
+                List(defaults.size) { i ->
+                    val b = bandsArr.optJSONObject(i)
+                    val d = defaults[i]
+                    if (b == null) d else PeqBandState(
+                        enabled = b.optBoolean("en", d.enabled),
+                        type = b.optInt("ty", d.type).coerceIn(0, 4),
+                        freqHz = b.optDouble("hz", d.freqHz).coerceIn(10.0, 24000.0),
+                        gainDb = b.optDouble("db", d.gainDb).coerceIn(-24.0, 24.0),
+                        q = b.optDouble("q", d.q).coerceIn(0.1, 20.0)
+                    )
+                }
+            } else {
+                defaults
+            }
+            PreDspSettings(
+                peqEnabled = o.optBoolean("peqEnabled", false),
+                peqPreampDb = o.optDouble("peqPreampDb", 0.0).coerceIn(-24.0, 12.0),
+                bands = bands,
+                crossfeedMode = o.optInt("crossfeedMode", 1).coerceIn(0, 1),
+                crossfeedLevel = o.optInt("crossfeedLevel", 0).coerceIn(0, 10),
+                loudnessEnabled = o.optBoolean("loudnessEnabled", false),
+                loudnessBassDb = o.optDouble("loudnessBassDb", 6.0).coerceIn(0.0, 10.0),
+                loudnessTrebleDb = o.optDouble("loudnessTrebleDb", 4.0).coerceIn(0.0, 10.0),
+                loudnessVolRefDb = o.optDouble("loudnessVolRefDb", -5.0).coerceIn(-60.0, 0.0),
+                nosSincComp = o.optBoolean("nosSincComp", false),
+                balanceDb = o.optDouble("balanceDb", 0.0).coerceIn(-6.0, 6.0),
+                invertPolarity = o.optBoolean("invertPolarity", false)
+            )
+        } catch (_: Throwable) {
+            PreDspSettings()
+        }
+    }
+
+    private fun savePreDsp(p: PreDspSettings) {
+        val ctx = appContext ?: return
+        try {
+            val o = JSONObject()
+            o.put("peqEnabled", p.peqEnabled)
+            o.put("peqPreampDb", p.peqPreampDb)
+            o.put("crossfeedMode", p.crossfeedMode)
+            o.put("crossfeedLevel", p.crossfeedLevel)
+            o.put("loudnessEnabled", p.loudnessEnabled)
+            o.put("loudnessBassDb", p.loudnessBassDb)
+            o.put("loudnessTrebleDb", p.loudnessTrebleDb)
+            o.put("loudnessVolRefDb", p.loudnessVolRefDb)
+            o.put("nosSincComp", p.nosSincComp)
+            o.put("balanceDb", p.balanceDb)
+            o.put("invertPolarity", p.invertPolarity)
+            val bands = JSONArray()
+            for (b in p.bands) {
+                val bo = JSONObject()
+                bo.put("en", b.enabled)
+                bo.put("ty", b.type)
+                bo.put("hz", b.freqHz)
+                bo.put("db", b.gainDb)
+                bo.put("q", b.q)
+                bands.put(bo)
+            }
+            o.put("bands", bands)
+            ctx.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE).edit()
+                .putString(PREF_PRE_DSP_JSON, o.toString())
+                .apply()
+        } catch (_: Throwable) {}
     }
 
     private fun loadPlaylistsFromPrefs(prefs: android.content.SharedPreferences): List<UserPlaylist> {
@@ -492,6 +674,8 @@ object AudioPlaybackEngine {
             .putString("pcmShaperName", s.pcmShaperName)
             .putBoolean("safeHeadroom", s.safeHeadroom)
             .putBoolean("useDirectUsbDriver", s.useDirectUsbDriver)
+            .putBoolean("drawerSwipeEnabled", s.drawerSwipeEnabled)
+            .putInt("albumGridColumns", s.albumGridColumns)
             .putBoolean("orgEnabled", s.organic.enabled)
             .putString("orgTopo", s.organic.topology.id)
             .putFloat("orgDrive", s.organic.drive.toFloat())
@@ -501,32 +685,446 @@ object AudioPlaybackEngine {
             .apply()
     }
 
-    private fun autoLoadSavedFolder(ctx: Context) {
-        val prefs = ctx.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE)
-        val persistedUris = try {
-            ctx.contentResolver.persistedUriPermissions.filter { it.isReadPermission }
-        } catch (_: Throwable) {
-            emptyList()
+    fun updateDrawerSwipeEnabled(enabled: Boolean) {
+        _settings.update { it.copy(drawerSwipeEnabled = enabled) }
+        saveSettings(_settings.value)
+    }
+
+    fun updateAlbumGridColumns(columns: Int) {
+        val clamped = columns.coerceIn(2, 6)
+        if (_settings.value.albumGridColumns == clamped) return
+        _settings.update { it.copy(albumGridColumns = clamped) }
+        saveSettings(_settings.value)
+    }
+
+    fun getSmbServer(serverId: String?): SmbServerConfig? {
+        if (serverId.isNullOrBlank()) return null
+        return _uiState.value.smbServers.firstOrNull { it.id == serverId }
+    }
+
+    fun saveSmbServer(config: SmbServerConfig): SmbServerConfig {
+        val ctx = appContext
+        val clean = config.copy(
+            id = config.id.ifBlank { "smb_" + UUID.randomUUID().toString().take(8) },
+            host = SmbSecurity.normalizeHost(config.host),
+            port = config.port.coerceIn(1, 65535),
+            shareName = config.shareName.trim().trim('\\', '/'),
+            subPath = config.subPath.trim().trim('\\', '/'),
+            label = config.label.trim()
+        )
+        val cur = _uiState.value.smbServers
+        val next = if (cur.any { it.id == clean.id }) {
+            cur.map { if (it.id == clean.id) clean else it }
+        } else {
+            cur + clean
         }
-        val savedStr = prefs.getString("savedFolderUri", null)
-        val targetUri: Uri? = when {
-            !savedStr.isNullOrBlank() -> {
-                val parsed = Uri.parse(savedStr)
-                // Prefer exact persisted tree URI if available; still try parsed even if provider remapped
-                if (persistedUris.isEmpty() || persistedUris.any { it.uri == parsed }) parsed
-                else persistedUris.lastOrNull { it.uri.toString().contains("/tree/") }?.uri ?: parsed
-            }
-            persistedUris.isNotEmpty() -> {
-                // Recover persisted SAF folder automatically after update even if prefs were reset!
-                persistedUris.lastOrNull { it.uri.toString().contains("/tree/") }?.uri
-            }
-            else -> null
+        _uiState.update { it.copy(smbServers = next, activeSmbServerId = next.firstOrNull { s -> s.enabled }?.id) }
+        if (ctx != null) SmbClientManager.saveServers(ctx, next)
+        return clean
+    }
+
+    fun setSmbServerEnabled(context: Context, serverId: String, enabled: Boolean) {
+        init(context)
+        val next = _uiState.value.smbServers.map {
+            if (it.id == serverId) it.copy(enabled = enabled) else it
         }
-        if (targetUri != null) {
+        _uiState.update { it.copy(smbServers = next, activeSmbServerId = next.firstOrNull { s -> s.enabled }?.id) }
+        SmbClientManager.saveServers(context, next)
+        if (enabled) {
+            val srv = next.firstOrNull { it.id == serverId } ?: return
+            if (!sourceTracksCache.containsKey(serverId)) {
+                val disk = SmbClientManager.loadTrackIndexCache(context, serverId, defaultSmbServerId = serverId)
+                if (disk.isNotEmpty()) {
+                    sourceTracksCache[serverId] = disk
+                    rebuildMergedLibrary()
+                    return
+                }
+                connectAndLoadSmbLibrary(context, srv, forceRescan = true)
+                return
+            }
+        }
+        rebuildMergedLibrary()
+    }
+
+    fun deleteSmbServer(serverId: String) {
+        val ctx = appContext
+        val next = _uiState.value.smbServers.filterNot { it.id == serverId }
+        sourceTracksCache.remove(serverId)
+        _uiState.update {
+            it.copy(
+                smbServers = next,
+                activeSmbServerId = next.firstOrNull { s -> s.enabled }?.id
+            )
+        }
+        if (ctx != null) {
+            SmbClientManager.saveServers(ctx, next)
+            SmbClientManager.deleteTrackIndexCache(ctx, serverId)
+        }
+        rebuildMergedLibrary()
+    }
+
+    fun setLocalFolderEnabled(context: Context, folderId: String, enabled: Boolean) {
+        init(context)
+        val next = _uiState.value.localFolders.map {
+            if (it.id == folderId) it.copy(enabled = enabled) else it
+        }
+        _uiState.update { it.copy(localFolders = next) }
+        persistLocalFolders(context, next)
+        if (enabled) {
+            val folder = next.firstOrNull { it.id == folderId } ?: return
+            if (!sourceTracksCache.containsKey(folderId)) {
+                val disk = SmbClientManager.loadTrackIndexCache(context, folderId)
+                if (disk.isNotEmpty()) {
+                    sourceTracksCache[folderId] = disk
+                    rebuildMergedLibrary()
+                    return
+                }
+                rescanLocalFolder(context, folderId)
+                return
+            }
+        }
+        rebuildMergedLibrary()
+    }
+
+    fun removeLocalFolder(context: Context, folderId: String) {
+        init(context)
+        val removed = _uiState.value.localFolders.firstOrNull { it.id == folderId }
+        val next = _uiState.value.localFolders.filterNot { it.id == folderId }
+        sourceTracksCache.remove(folderId)
+        _uiState.update { it.copy(localFolders = next) }
+        persistLocalFolders(context, next)
+        SmbClientManager.deleteTrackIndexCache(context, folderId)
+        if (removed != null) {
             try {
-                loadFolderTree(ctx, targetUri, persist = true)
+                context.contentResolver.releasePersistableUriPermission(
+                    Uri.parse(removed.uriString),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
             } catch (_: Throwable) {}
         }
+        rebuildMergedLibrary()
+    }
+
+    fun rescanLocalFolder(context: Context, folderId: String) {
+        init(context)
+        val folder = _uiState.value.localFolders.firstOrNull { it.id == folderId } ?: return
+        _uiState.update {
+            it.copy(
+                isScanning = true,
+                scanStatusMessage = "フォルダ「${folder.label}」をスキャン中...",
+                errorMessage = null
+            )
+        }
+        Thread({
+            try {
+                val found = scanLocalFolderTracks(context, folder) { count ->
+                    _uiState.update { st ->
+                        if (st.isScanning) st.copy(scanStatusMessage = "「${folder.label}」スキャン中... $count 曲検出") else st
+                    }
+                }
+                sourceTracksCache[folder.id] = found
+                SmbClientManager.saveTrackIndexCache(context, folder.id, found)
+                rebuildMergedLibrary(
+                    clearScan = true,
+                    error = if (found.isEmpty()) "フォルダ「${folder.label}」に対応音声ファイルが見つかりませんでした" else null
+                )
+            } catch (e: Throwable) {
+                Log.e(TAG, "Local folder scan failed: ${folder.label}", e)
+                _uiState.update {
+                    it.copy(
+                        isScanning = false,
+                        scanStatusMessage = null,
+                        errorMessage = "フォルダ読込エラー: ${e.message}"
+                    )
+                }
+            }
+        }, "AurallisFolderScan").start()
+    }
+
+    fun setMediaStoreEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        context.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE).edit()
+            .putBoolean("mediaStoreEnabled", enabled)
+            .apply()
+        _uiState.update { it.copy(mediaStoreEnabled = enabled) }
+        if (enabled) {
+            if (!sourceTracksCache.containsKey(MEDIA_STORE_SOURCE_ID)) {
+                loadFromMediaStore(context)
+                return
+            }
+        }
+        rebuildMergedLibrary()
+    }
+
+    fun connectAndLoadSmbLibrary(
+        context: Context,
+        config: SmbServerConfig,
+        forceRescan: Boolean = true
+    ) {
+        init(context)
+        val saved = saveSmbServer(config.copy(enabled = true))
+
+        if (!forceRescan) {
+            val cached = sourceTracksCache[saved.id]
+                ?: SmbClientManager.loadTrackIndexCache(context, saved.id, defaultSmbServerId = saved.id)
+            if (cached.isNotEmpty()) {
+                sourceTracksCache[saved.id] = cached
+                rebuildMergedLibrary(clearScan = true)
+                return
+            }
+        }
+
+        _uiState.update {
+            it.copy(
+                isScanning = true,
+                scanStatusMessage = "SMB「${saved.displayTitle}」へ接続中...",
+                errorMessage = null
+            )
+        }
+
+        Thread({
+            try {
+                val found = SmbClientManager.scanShareTracks(saved) { count ->
+                    _uiState.update { st ->
+                        if (st.isScanning) st.copy(scanStatusMessage = "「${saved.displayTitle}」スキャン中... $count 曲検出") else st
+                    }
+                }
+                sourceTracksCache[saved.id] = found
+                if (found.isNotEmpty()) {
+                    SmbClientManager.saveTrackIndexCache(context, saved.id, found)
+                }
+                rebuildMergedLibrary(
+                    clearScan = true,
+                    error = if (found.isEmpty()) "SMB 共有「${saved.displayTitle}」に対応音声ファイルが見つかりませんでした" else null
+                )
+            } catch (e: Throwable) {
+                Log.e(TAG, "SMB library scan failed", e)
+                _uiState.update {
+                    it.copy(
+                        isScanning = false,
+                        scanStatusMessage = null,
+                        errorMessage = "SMB 接続/読込エラー: ${e.message ?: e.javaClass.simpleName}"
+                    )
+                }
+            }
+        }, "AurallisSmbScan").start()
+    }
+
+    fun rescanActiveSmbLibrary(context: Context) {
+        rescanAllEnabledLibraries(context)
+    }
+
+    fun rescanAllEnabledLibraries(context: Context) {
+        init(context)
+        val st = _uiState.value
+        val enabledFolders = st.localFolders.filter { it.enabled }
+        val enabledSmbs = st.smbServers.filter { it.enabled }
+        val useMedia = st.mediaStoreEnabled
+        if (enabledFolders.isEmpty() && enabledSmbs.isEmpty() && !useMedia) return
+
+        _uiState.update {
+            it.copy(
+                isScanning = true,
+                scanStatusMessage = "有効なライブラリを再スキャン中...",
+                errorMessage = null
+            )
+        }
+        Thread({
+            val errors = mutableListOf<String>()
+            for (folder in enabledFolders) {
+                try {
+                    _uiState.update { it.copy(scanStatusMessage = "「${folder.label}」をスキャン中...") }
+                    val found = scanLocalFolderTracks(context, folder) { count ->
+                        _uiState.update { s ->
+                            if (s.isScanning) s.copy(scanStatusMessage = "「${folder.label}」スキャン中... $count 曲") else s
+                        }
+                    }
+                    sourceTracksCache[folder.id] = found
+                    SmbClientManager.saveTrackIndexCache(context, folder.id, found)
+                } catch (e: Throwable) {
+                    errors.add("${folder.label}: ${e.message}")
+                }
+            }
+            for (srv in enabledSmbs) {
+                try {
+                    _uiState.update { it.copy(scanStatusMessage = "NAS「${srv.displayTitle}」へ接続中...") }
+                    val found = SmbClientManager.scanShareTracks(srv) { count ->
+                        _uiState.update { s ->
+                            if (s.isScanning) s.copy(scanStatusMessage = "NAS「${srv.displayTitle}」スキャン中... $count 曲") else s
+                        }
+                    }
+                    sourceTracksCache[srv.id] = found
+                    if (found.isNotEmpty()) {
+                        SmbClientManager.saveTrackIndexCache(context, srv.id, found)
+                    }
+                } catch (e: Throwable) {
+                    errors.add("${srv.displayTitle}: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+            if (useMedia) {
+                try {
+                    _uiState.update { it.copy(scanStatusMessage = "端末ライブラリをスキャン中...") }
+                    val found = queryMediaStoreTracks(context)
+                    sourceTracksCache[MEDIA_STORE_SOURCE_ID] = found
+                } catch (e: Throwable) {
+                    errors.add("端末ライブラリ: ${e.message}")
+                }
+            }
+            rebuildMergedLibrary(
+                clearScan = true,
+                error = if (errors.isNotEmpty()) errors.joinToString(" / ") else null
+            )
+        }, "AurallisAllScan").start()
+    }
+
+    private fun rebuildMergedLibrary(clearScan: Boolean = false, error: String? = null) {
+        val st = _uiState.value
+        val enabledFolders = st.localFolders.filter { it.enabled }
+        val enabledSmbs = st.smbServers.filter { it.enabled }
+        val useMedia = st.mediaStoreEnabled
+
+        val totalEnabledSources = enabledFolders.size + enabledSmbs.size + (if (useMedia) 1 else 0)
+        val multiRoot = totalEnabledSources > 1
+        val merged = ArrayList<TrackItem>(4096)
+
+        for (folder in enabledFolders) {
+            val list = sourceTracksCache[folder.id].orEmpty()
+            if (multiRoot) {
+                for (t in list) {
+                    merged.add(t.copy(relativePath = listOf(folder.label) + t.relativePath))
+                }
+            } else {
+                merged.addAll(list)
+            }
+        }
+        for (srv in enabledSmbs) {
+            val list = sourceTracksCache[srv.id].orEmpty()
+            val prefix = "NAS: ${srv.displayTitle}"
+            if (multiRoot) {
+                for (t in list) {
+                    merged.add(t.copy(relativePath = listOf(prefix) + t.relativePath))
+                }
+            } else {
+                merged.addAll(list)
+            }
+        }
+        if (useMedia) {
+            val list = sourceTracksCache[MEDIA_STORE_SOURCE_ID].orEmpty()
+            if (multiRoot) {
+                for (t in list) {
+                    merged.add(t.copy(relativePath = listOf("端末ライブラリ") + t.relativePath))
+                }
+            } else {
+                merged.addAll(list)
+            }
+        }
+
+        val summaryLabel = when {
+            totalEnabledSources == 0 -> null
+            totalEnabledSources == 1 -> when {
+                enabledFolders.size == 1 -> enabledFolders.first().label
+                enabledSmbs.size == 1 -> "NAS: ${enabledSmbs.first().displayTitle}"
+                else -> "端末ライブラリ"
+            }
+            else -> buildList {
+                if (enabledFolders.isNotEmpty()) add("${enabledFolders.size}フォルダ")
+                if (enabledSmbs.isNotEmpty()) add("${enabledSmbs.size}NAS")
+                if (useMedia) add("端末")
+            }.joinToString(" + ")
+        }
+
+        // Preserve current playing track index across source toggles/rescans
+        val playingKey = st.tracks.getOrNull(st.currentIndex)?.stableKey
+        val nextCurrentIdx = if (playingKey != null) {
+            merged.indexOfFirst { it.stableKey == playingKey }
+        } else {
+            -1
+        }
+
+        _uiState.update { cur ->
+            cur.copy(
+                tracks = merged,
+                currentIndex = if (cur.isPlaying && nextCurrentIdx >= 0) nextCurrentIdx else if (!cur.isPlaying) nextCurrentIdx else cur.currentIndex.coerceIn(-1, merged.lastIndex),
+                savedFolderLabel = summaryLabel,
+                activeSmbServerId = enabledSmbs.firstOrNull()?.id,
+                isScanning = if (clearScan) false else cur.isScanning,
+                scanStatusMessage = if (clearScan) null else cur.scanStatusMessage,
+                errorMessage = if (error != null) error else if (clearScan) null else cur.errorMessage
+            )
+        }
+    }
+
+    private fun autoLoadSavedLibrary(ctx: Context) {
+        val st = _uiState.value
+        val enabledFolders = st.localFolders.filter { it.enabled }
+        val enabledSmbs = st.smbServers.filter { it.enabled }
+        val useMedia = st.mediaStoreEnabled
+        if (enabledFolders.isEmpty() && enabledSmbs.isEmpty() && !useMedia) return
+
+        // Load cached indexes on background thread so startup is smooth even with 20,000+ tracks
+        Thread({
+            val missingFolders = mutableListOf<LocalFolderConfig>()
+            val missingSmbs = mutableListOf<SmbServerConfig>()
+            var loadedAnyCache = false
+
+            for (folder in enabledFolders) {
+                val cached = SmbClientManager.loadTrackIndexCache(ctx, folder.id)
+                if (cached.isNotEmpty()) {
+                    sourceTracksCache[folder.id] = cached
+                    loadedAnyCache = true
+                } else {
+                    missingFolders.add(folder)
+                }
+            }
+            for (srv in enabledSmbs) {
+                val cached = SmbClientManager.loadTrackIndexCache(ctx, srv.id, defaultSmbServerId = srv.id)
+                if (cached.isNotEmpty()) {
+                    sourceTracksCache[srv.id] = cached
+                    loadedAnyCache = true
+                } else {
+                    missingSmbs.add(srv)
+                }
+            }
+            if (loadedAnyCache) {
+                rebuildMergedLibrary()
+            }
+
+            if (missingFolders.isEmpty() && missingSmbs.isEmpty() && !useMedia) return@Thread
+
+            _uiState.update { it.copy(isScanning = true, scanStatusMessage = "ライブラリを読み込み中...") }
+            for (folder in missingFolders) {
+                try {
+                    val found = scanLocalFolderTracks(ctx, folder) { count ->
+                        _uiState.update { s ->
+                            if (s.isScanning) s.copy(scanStatusMessage = "「${folder.label}」スキャン中... $count 曲") else s
+                        }
+                    }
+                    sourceTracksCache[folder.id] = found
+                    if (found.isNotEmpty()) SmbClientManager.saveTrackIndexCache(ctx, folder.id, found)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Auto-load folder skipped (${folder.label}): ${e.message}")
+                }
+            }
+            for (srv in missingSmbs) {
+                try {
+                    val found = SmbClientManager.scanShareTracks(srv) { count ->
+                        _uiState.update { s ->
+                            if (s.isScanning) s.copy(scanStatusMessage = "NAS「${srv.displayTitle}」スキャン中... $count 曲") else s
+                        }
+                    }
+                    sourceTracksCache[srv.id] = found
+                    if (found.isNotEmpty()) SmbClientManager.saveTrackIndexCache(ctx, srv.id, found)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Auto-load SMB skipped (${srv.displayTitle}): ${e.message}")
+                }
+            }
+            if (useMedia) {
+                try {
+                    sourceTracksCache[MEDIA_STORE_SOURCE_ID] = queryMediaStoreTracks(ctx)
+                } catch (_: Throwable) {}
+            }
+            rebuildMergedLibrary(clearScan = true)
+        }, "AurallisAutoLoad").start()
     }
 
     fun refreshUsbState() {
@@ -881,171 +1479,212 @@ object AudioPlaybackEngine {
 
     fun loadFolderTree(context: Context, treeUri: Uri, persist: Boolean = true) {
         init(context)
-        _uiState.update { it.copy(isScanning = true, errorMessage = null) }
-        Thread({
-            try {
-                val root = DocumentFile.fromTreeUri(context, treeUri)
-                if (root == null) {
-                    _uiState.update { it.copy(isScanning = false) }
-                    return@Thread
-                }
-                val rootName = root.name ?: "選択フォルダ"
-                if (persist) {
-                    context.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE).edit()
-                        .putString("savedFolderUri", treeUri.toString())
-                        .putString("savedFolderLabel", rootName)
-                        .commit()
-                }
-                val found = mutableListOf<TrackItem>()
-                val supported = setOf("wav", "wave", "flac", "dsf", "aif", "aiff", "aifc", "mp3", "m4a", "aac", "ogg", "opus")
-                fun scan(dir: DocumentFile, depth: Int, pathSegments: List<String>) {
-                    if (depth > 8 || found.size >= 3000) return
-                    val files = dir.listFiles().sortedBy { it.name?.lowercase() ?: "" }
-                    for (f in files) {
-                        if (f.isDirectory) {
-                            val subName = f.name?.takeIf { it.isNotBlank() } ?: continue
-                            scan(f, depth + 1, pathSegments + subName)
-                        } else if (f.isFile) {
-                            val name = f.name ?: continue
-                            val ext = name.substringAfterLast('.', "").lowercase()
-                            if (ext in supported) {
-                                val fallbackTitle = name.substringBeforeLast('.')
-                                val curFolder = pathSegments.lastOrNull() ?: rootName
-                                val parentFolder = if (pathSegments.size >= 2) pathSegments[pathSegments.size - 2] else ""
-                                val (sr, bps) = probeAudioHeaderFast(context, f.uri, ext)
-                                found.add(
-                                    TrackItem(
-                                        uri = f.uri,
-                                        title = fallbackTitle,
-                                        artist = parentFolder,
-                                        album = curFolder,
-                                        fileName = name,
-                                        extension = ext,
-                                        folderName = curFolder,
-                                        relativePath = pathSegments,
-                                        sampleRate = sr,
-                                        bitsPerSample = bps
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-                scan(root, 0, emptyList())
-                if (found.isEmpty()) {
-                    _uiState.update {
-                        it.copy(
-                            isScanning = false,
-                            savedFolderLabel = rootName,
-                            errorMessage = "対応する音声ファイルが見つかりませんでした"
-                        )
-                    }
-                } else {
-                    _uiState.update {
-                        it.copy(
-                            tracks = found,
-                            isScanning = false,
-                            savedFolderLabel = rootName,
-                            errorMessage = null
-                        )
-                    }
-                }
-            } catch (e: Throwable) {
-                _uiState.update { it.copy(isScanning = false, errorMessage = "フォルダ読込エラー: ${e.message}") }
-            }
-        }, "AurallisFolderScan").start()
+        val uriStr = treeUri.toString()
+        val root = DocumentFile.fromTreeUri(context, treeUri)
+        val rootName = root?.name?.takeIf { it.isNotBlank() } ?: "選択フォルダ"
+        val existing = _uiState.value.localFolders.firstOrNull { it.uriString == uriStr }
+        val folder = existing?.copy(label = rootName, enabled = true)
+            ?: LocalFolderConfig(
+                id = "dir_" + UUID.randomUUID().toString().take(8),
+                uriString = uriStr,
+                label = rootName,
+                enabled = true
+            )
+        val nextFolders = if (existing != null) {
+            _uiState.value.localFolders.map { if (it.id == existing.id) folder else it }
+        } else {
+            _uiState.value.localFolders + folder
+        }
+        _uiState.update { it.copy(localFolders = nextFolders) }
+        if (persist) {
+            persistLocalFolders(context, nextFolders)
+        }
+        rescanLocalFolder(context, folder.id)
     }
 
-    fun loadFromMediaStore(context: Context) {
-        init(context)
-        _uiState.update { it.copy(isScanning = true, errorMessage = null) }
-        Thread({
-            try {
-                val found = mutableListOf<TrackItem>()
-                val projection = buildList {
-                    add(MediaStore.Audio.Media._ID)
-                    add(MediaStore.Audio.Media.TITLE)
-                    add(MediaStore.Audio.Media.ARTIST)
-                    add(MediaStore.Audio.Media.ALBUM)
-                    add(MediaStore.Audio.Media.ALBUM_ID)
-                    add(MediaStore.Audio.Media.TRACK)
-                    add(MediaStore.Audio.Media.DURATION)
-                    add(MediaStore.Audio.Media.DISPLAY_NAME)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        add(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
-                        add(MediaStore.Audio.Media.RELATIVE_PATH)
-                    }
-                }.toTypedArray()
-                val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
-                val sortOrder = "${MediaStore.Audio.Media.ALBUM} ASC, ${MediaStore.Audio.Media.TRACK} ASC"
-                context.contentResolver.query(
-                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                    projection,
-                    selection,
-                    null,
-                    sortOrder
-                )?.use { cursor ->
-                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                    val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                    val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                    val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-                    val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-                    val trackCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
-                    val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
-                    val bucketCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        cursor.getColumnIndex(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
-                    } else -1
-                    val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
-                    } else -1
-                    while (cursor.moveToNext() && found.size < 3000) {
-                        val id = cursor.getLong(idCol)
-                        val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-                        val fileName = cursor.getString(nameCol) ?: "track"
-                        val title = cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: fileName.substringBeforeLast('.')
-                        val artist = cursor.getString(artistCol)?.takeIf { it != "<unknown>" } ?: ""
-                        val album = cursor.getString(albumCol)?.takeIf { it != "<unknown>" } ?: ""
-                        val albumId = cursor.getLong(albumIdCol)
-                        val trackNum = cursor.getInt(trackCol)
-                        val durMs = cursor.getLong(durCol)
-                        val folder = if (bucketCol >= 0) cursor.getString(bucketCol) ?: "" else ""
-                        val relStr = if (relCol >= 0) cursor.getString(relCol) ?: "" else ""
-                        val relSegs = relStr.split('/').map { it.trim() }.filter { it.isNotEmpty() }
-                            .ifEmpty { if (folder.isNotBlank()) listOf(folder) else emptyList() }
-                        val ext = fileName.substringAfterLast('.', "").lowercase()
-                        val (sr, bps) = probeAudioHeaderFast(context, contentUri, ext)
+    private fun scanLocalFolderTracks(
+        context: Context,
+        folder: LocalFolderConfig,
+        onProgress: (Int) -> Unit = {}
+    ): List<TrackItem> {
+        val root = DocumentFile.fromTreeUri(context, Uri.parse(folder.uriString)) ?: return emptyList()
+        val rootName = root.name?.takeIf { it.isNotBlank() } ?: folder.label
+        val found = ArrayList<TrackItem>(1024)
+        val supported = setOf("wav", "wave", "flac", "dsf", "aif", "aiff", "aifc", "mp3", "m4a", "aac", "ogg", "opus")
+        val probeDeadlineMs = System.currentTimeMillis() + 6000L
+        var lastProgMs = 0L
+
+        data class Node(val dir: DocumentFile, val depth: Int, val relSegs: List<String>)
+        val stack = ArrayDeque<Node>()
+        stack.addLast(Node(root, 0, emptyList()))
+
+        while (stack.isNotEmpty()) {
+            val node = stack.removeLast()
+            if (node.depth > 32) continue
+            val files = try {
+                node.dir.listFiles().sortedBy { it.name?.lowercase() ?: "" }
+            } catch (_: Throwable) {
+                continue
+            }
+            val subDirs = ArrayList<Pair<DocumentFile, String>>()
+            for (f in files) {
+                if (f.isDirectory) {
+                    val subName = f.name?.takeIf { it.isNotBlank() } ?: continue
+                    subDirs.add(f to subName)
+                } else if (f.isFile) {
+                    val name = f.name ?: continue
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    if (ext in supported) {
+                        val fallbackTitle = name.substringBeforeLast('.')
+                        val curFolder = node.relSegs.lastOrNull() ?: rootName
+                        val parentFolder = if (node.relSegs.size >= 2) node.relSegs[node.relSegs.size - 2] else ""
+                        val (sr, bps) = if (ext == "dsf") {
+                            88200 to 1
+                        } else if (found.size < 2500 && System.currentTimeMillis() < probeDeadlineMs) {
+                            probeAudioHeaderFast(context, f.uri, ext)
+                        } else {
+                            0 to 0
+                        }
                         found.add(
                             TrackItem(
-                                uri = contentUri,
-                                title = title,
-                                artist = artist,
-                                album = album,
-                                fileName = fileName,
+                                uri = f.uri,
+                                title = fallbackTitle,
+                                artist = parentFolder,
+                                album = curFolder,
+                                fileName = name,
                                 extension = ext,
-                                albumId = albumId,
-                                folderName = folder.ifBlank { album.ifBlank { "Music" } },
-                                relativePath = relSegs,
-                                trackNumber = trackNum,
-                                durationMs = durMs,
+                                folderName = curFolder,
+                                relativePath = node.relSegs,
                                 sampleRate = sr,
-                                bitsPerSample = bps
+                                bitsPerSample = bps,
+                                sourceId = folder.id
                             )
                         )
                     }
                 }
-                if (found.isEmpty()) {
-                    _uiState.update {
-                        it.copy(
-                            isScanning = false,
-                            errorMessage = "端末ライブラリに曲が見つかりませんでした（左上 ≡ メニューからフォルダを直接選択できます）"
-                        )
-                    }
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastProgMs >= 200L) {
+                lastProgMs = now
+                onProgress(found.size)
+            }
+            for (i in subDirs.lastIndex downTo 0) {
+                val (subDir, subName) = subDirs[i]
+                stack.addLast(Node(subDir, node.depth + 1, node.relSegs + subName))
+            }
+        }
+        onProgress(found.size)
+        return found
+    }
+
+    private fun queryMediaStoreTracks(context: Context): List<TrackItem> {
+        val found = ArrayList<TrackItem>(1024)
+        val probeDeadlineMs = System.currentTimeMillis() + 6000L
+        val projection = buildList {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.TITLE)
+            add(MediaStore.Audio.Media.ARTIST)
+            add(MediaStore.Audio.Media.ALBUM)
+            add(MediaStore.Audio.Media.ALBUM_ID)
+            add(MediaStore.Audio.Media.TRACK)
+            add(MediaStore.Audio.Media.DURATION)
+            add(MediaStore.Audio.Media.DISPLAY_NAME)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
+                add(MediaStore.Audio.Media.RELATIVE_PATH)
+            }
+        }.toTypedArray()
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        val sortOrder = "${MediaStore.Audio.Media.ALBUM} ASC, ${MediaStore.Audio.Media.TRACK} ASC"
+        context.contentResolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            selection,
+            null,
+            sortOrder
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+            val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+            val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+            val trackCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
+            val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+            val bucketCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
+            } else -1
+            val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else -1
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idCol)
+                val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                val fileName = cursor.getString(nameCol) ?: "track"
+                val title = cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: fileName.substringBeforeLast('.')
+                val artist = cursor.getString(artistCol)?.takeIf { it != "<unknown>" } ?: ""
+                val album = cursor.getString(albumCol)?.takeIf { it != "<unknown>" } ?: ""
+                val albumId = cursor.getLong(albumIdCol)
+                val trackNum = cursor.getInt(trackCol)
+                val durMs = cursor.getLong(durCol)
+                val folder = if (bucketCol >= 0) cursor.getString(bucketCol) ?: "" else ""
+                val relStr = if (relCol >= 0) cursor.getString(relCol) ?: "" else ""
+                val relSegs = relStr.split('/').map { it.trim() }.filter { it.isNotEmpty() }
+                    .ifEmpty { if (folder.isNotBlank()) listOf(folder) else emptyList() }
+                val ext = fileName.substringAfterLast('.', "").lowercase()
+                val (sr, bps) = if (ext == "dsf") {
+                    88200 to 1
+                } else if (found.size < 2500 && System.currentTimeMillis() < probeDeadlineMs) {
+                    probeAudioHeaderFast(context, contentUri, ext)
                 } else {
-                    _uiState.update { it.copy(tracks = found, isScanning = false, errorMessage = null) }
+                    0 to 0
                 }
+                found.add(
+                    TrackItem(
+                        uri = contentUri,
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        fileName = fileName,
+                        extension = ext,
+                        albumId = albumId,
+                        folderName = folder.ifBlank { album.ifBlank { "Music" } },
+                        relativePath = relSegs,
+                        trackNumber = trackNum,
+                        durationMs = durMs,
+                        sampleRate = sr,
+                        bitsPerSample = bps,
+                        sourceId = MEDIA_STORE_SOURCE_ID
+                    )
+                )
+            }
+        }
+        return found
+    }
+
+    fun loadFromMediaStore(context: Context) {
+        init(context)
+        context.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE).edit()
+            .putBoolean("mediaStoreEnabled", true)
+            .apply()
+        _uiState.update {
+            it.copy(
+                mediaStoreEnabled = true,
+                isScanning = true,
+                scanStatusMessage = "端末ライブラリをスキャン中...",
+                errorMessage = null
+            )
+        }
+        Thread({
+            try {
+                val found = queryMediaStoreTracks(context)
+                sourceTracksCache[MEDIA_STORE_SOURCE_ID] = found
+                rebuildMergedLibrary(
+                    clearScan = true,
+                    error = if (found.isEmpty()) "端末ライブラリに曲が見つかりませんでした（左上 ≡ メニューからフォルダを直接選択できます）" else null
+                )
             } catch (e: Throwable) {
-                _uiState.update { it.copy(isScanning = false, errorMessage = "ライブラリ読込エラー: ${e.message}") }
+                _uiState.update { it.copy(isScanning = false, scanStatusMessage = null, errorMessage = "ライブラリ読込エラー: ${e.message}") }
             }
         }, "AurallisMediaScan").start()
     }
@@ -1146,6 +1785,7 @@ object AudioPlaybackEngine {
 
     fun updatePreDsp(preDsp: PreDspSettings) {
         _settings.update { it.copy(preDsp = preDsp) }
+        savePreDsp(preDsp)
         pushLivePreDsp(preDsp)
     }
 
@@ -1696,7 +2336,7 @@ object AudioPlaybackEngine {
         var hintSession: PerformanceHintManager.Session? = null
 
         try {
-            val info = decoder.open(track.uri, track.extension)
+            val info = decoder.openTrack(track)
             val cfg = _settings.value
             val out = openBestAudioTrack(ctx, info.sampleRate, cfg)
             opened = out

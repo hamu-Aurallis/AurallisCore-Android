@@ -66,9 +66,9 @@ object GitHubUpdater {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            pi.versionName ?: "0.9.0-beta"
+            pi.versionName ?: "0.9.2-beta"
         } catch (_: Throwable) {
-            "0.9.0-beta"
+            "0.9.2-beta"
         }
     }
 

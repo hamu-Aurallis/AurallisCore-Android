@@ -15,18 +15,55 @@ data class TrackItem(
     val trackNumber: Int = 0,
     val durationMs: Long = 0L,
     val sampleRate: Int = 0,
-    val bitsPerSample: Int = 0
+    val bitsPerSample: Int = 0,
+    val smbServerId: String? = null,
+    val smbPath: String? = null, // Path relative to share root (backslash or slash normalized)
+    val smbFileSize: Long = 0L,
+    val smbCoverPath: String? = null, // Optional folder artwork (cover.jpg/folder.jpg) in same SMB directory
+    val sourceId: String = "" // Owning local folder / SMB server / mediastore source id
 ) {
+    val isSmb: Boolean
+        get() = !smbServerId.isNullOrBlank() && !smbPath.isNullOrBlank()
+
     val isHiRes: Boolean
         get() = extension.lowercase() == "dsf" ||
             sampleRate > 48000 ||
             bitsPerSample >= 24
 
     val stableKey: String
-        get() = if (relativePath.isNotEmpty()) {
+        get() = if (isSmb) {
+            "smb:$smbServerId/$smbPath"
+        } else if (relativePath.isNotEmpty()) {
             relativePath.joinToString("/") + "/" + fileName
         } else {
             uri.toString()
+        }
+}
+
+data class LocalFolderConfig(
+    val id: String,
+    val uriString: String,
+    val label: String,
+    val enabled: Boolean = true
+)
+
+data class SmbServerConfig(
+    val id: String,
+    val label: String,
+    val host: String,
+    val port: Int = 445,
+    val shareName: String,
+    val subPath: String = "",
+    val username: String = "",
+    val password: String = "",
+    val domain: String = "",
+    val guest: Boolean = false,
+    val enabled: Boolean = true
+) {
+    val displayTitle: String
+        get() = label.ifBlank {
+            val base = "$host/$shareName"
+            if (subPath.isNotBlank()) "$base/$subPath" else base
         }
 }
 
@@ -154,6 +191,8 @@ data class DspSettings(
     val muted: Boolean = false,
     val safeHeadroom: Boolean = true,
     val useDirectUsbDriver: Boolean = true,
+    val drawerSwipeEnabled: Boolean = false, // Disabled by default to prevent conflict with edge-back swipe
+    val albumGridColumns: Int = 2, // User-adjustable 2..6 columns via pinch zoom or drawer setting
     val organic: OrganicSettings = OrganicSettings(),
     val preDsp: PreDspSettings = PreDspSettings()
 )
@@ -195,7 +234,12 @@ data class PlaybackUiState(
     val usbDacName: String? = null,
     val usbPermissionGranted: Boolean = false,
     val savedFolderLabel: String? = null,
-    val isScanning: Boolean = false
+    val isScanning: Boolean = false,
+    val scanStatusMessage: String? = null,
+    val localFolders: List<LocalFolderConfig> = emptyList(),
+    val mediaStoreEnabled: Boolean = false,
+    val smbServers: List<SmbServerConfig> = emptyList(),
+    val activeSmbServerId: String? = null
 )
 
 data class SpectrumTelemetry(

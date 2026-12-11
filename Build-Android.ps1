@@ -34,9 +34,9 @@ $apkSrc = if ($Variant -eq "release") {
 $distDir = Join-Path $projectRoot 'dist'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 $apkDst = if ($Variant -eq "release") {
-    Join-Path $distDir "AurallisCore-Android-v0.9.0-beta.apk"
+    Join-Path $distDir "AurallisCore-Android-v0.9.2-beta.apk"
 } else {
-    Join-Path $distDir "AurallisCore-Android-v0.9.0-beta-debug.apk"
+    Join-Path $distDir "AurallisCore-Android-v0.9.2-beta-debug.apk"
 }
 Copy-Item -Force $apkSrc $apkDst
 $info = Get-Item $apkDst

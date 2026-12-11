@@ -809,6 +809,52 @@ fun PlaylistIcon(color: Color = AurallisColors.Gold, modifier: Modifier = Modifi
 }
 
 /**
+ * Monochrome NAS / LAN Server vector icon (2 stacked drive chassis with LED dots).
+ */
+@Composable
+fun ServerIcon(color: Color = AurallisColors.Gold, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.5.dp.toPx()
+        val r = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+        // Top bay
+        drawRoundRect(
+            color = color.copy(alpha = 0.18f),
+            topLeft = Offset(w * 0.12f, h * 0.14f),
+            size = Size(w * 0.76f, h * 0.30f),
+            cornerRadius = r
+        )
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.12f, h * 0.14f),
+            size = Size(w * 0.76f, h * 0.30f),
+            cornerRadius = r,
+            style = Stroke(width = sw)
+        )
+        drawCircle(color = color, radius = w * 0.045f, center = Offset(w * 0.27f, h * 0.29f))
+        drawLine(color, Offset(w * 0.44f, h * 0.29f), Offset(w * 0.76f, h * 0.29f), sw * 0.85f, StrokeCap.Round)
+
+        // Bottom bay
+        drawRoundRect(
+            color = color.copy(alpha = 0.18f),
+            topLeft = Offset(w * 0.12f, h * 0.54f),
+            size = Size(w * 0.76f, h * 0.30f),
+            cornerRadius = r
+        )
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.12f, h * 0.54f),
+            size = Size(w * 0.76f, h * 0.30f),
+            cornerRadius = r,
+            style = Stroke(width = sw)
+        )
+        drawCircle(color = color, radius = w * 0.045f, center = Offset(w * 0.27f, h * 0.69f))
+        drawLine(color, Offset(w * 0.44f, h * 0.69f), Offset(w * 0.76f, h * 0.69f), sw * 0.85f, StrokeCap.Round)
+    }
+}
+
+/**
  * Interactive right-edge fast scrollbar ("位置バー") for LazyColumn.
  */
 @Composable
@@ -876,19 +922,21 @@ fun FastListScrollbar(
 }
 
 /**
- * Interactive right-edge fast scrollbar ("位置バー") for LazyVerticalGrid (2-column Album Grid).
+ * Interactive right-edge fast scrollbar ("位置バー") for LazyVerticalGrid (2..6-column Album Grid).
  */
 @Composable
 fun FastGridScrollbar(
     state: LazyGridState,
     totalItems: Int,
+    columns: Int = 2,
     modifier: Modifier = Modifier
 ) {
-    if (totalItems <= 4) return
+    if (totalItems <= columns * 2) return
     val scope = rememberCoroutineScope()
     var dragging by remember { mutableStateOf(false) }
 
     val visibleCount = state.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+    if (totalItems <= visibleCount && !dragging) return
     val maxScrollIdx = (totalItems - visibleCount).coerceAtLeast(1)
     val fraction = (state.firstVisibleItemIndex.toFloat() / maxScrollIdx.toFloat()).coerceIn(0f, 1f)
     val thumbFrac = (visibleCount.toFloat() / totalItems.toFloat()).coerceIn(0.08f, 0.38f)

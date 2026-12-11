@@ -12,6 +12,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,6 +38,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -44,9 +47,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class LibraryView(val label: String) {
@@ -98,7 +104,8 @@ fun SettingsDrawerContent(
     onCloseDrawer: () -> Unit,
     onScanLibrary: () -> Unit,
     onPickFolder: () -> Unit,
-    onPickFile: () -> Unit
+    onPickFile: () -> Unit,
+    onOpenSmb: () -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -147,16 +154,181 @@ fun SettingsDrawerContent(
 
             HorizontalDivider(color = AurallisColors.BorderSubtle)
 
-            // Music Source & Folders
+            // Music Source & Folders (Multi-folder & Multi-NAS integrated management)
             AurallisCard(title = "フォルダ ＆ ライブラリ設定") {
                 if (!uiState.savedFolderLabel.isNullOrBlank()) {
                     Text(
-                        text = "ルートフォルダ: ${uiState.savedFolderLabel}（${uiState.tracks.size} 曲）",
-                        color = AurallisColors.Gold,
+                        text = "ライブラリ: ${uiState.savedFolderLabel}（${uiState.tracks.size} 曲）",
+                        color = if (uiState.activeSmbServerId != null) AurallisColors.IceBlue else AurallisColors.Gold,
                         fontSize = 11.sp
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                 }
+
+                // Registered Local Folders list with ON/OFF & remove
+                if (uiState.localFolders.isNotEmpty()) {
+                    Text("登録済みローカルフォルダ", color = AurallisColors.TextMuted, fontSize = 10.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        uiState.localFolders.forEach { folder ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (folder.enabled) AurallisColors.BgControl else AurallisColors.BgOled)
+                                    .border(
+                                        0.75.dp,
+                                        if (folder.enabled) AurallisColors.GoldDim else AurallisColors.BorderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                                    ) {
+                                        FolderIcon(
+                                            color = if (folder.enabled) AurallisColors.Gold else AurallisColors.TextMuted,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = folder.label,
+                                            color = if (folder.enabled) AurallisColors.TextPrimary else AurallisColors.TextMuted,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Switch(
+                                        checked = folder.enabled,
+                                        onCheckedChange = { en ->
+                                            AudioPlaybackEngine.setLocalFolderEnabled(context, folder.id, en)
+                                        }
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "再スキャン",
+                                        color = AurallisColors.GoldBright,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(AurallisColors.BgHeader)
+                                            .border(0.5.dp, AurallisColors.BorderControl, RoundedCornerShape(5.dp))
+                                            .clickable(enabled = !uiState.isScanning) {
+                                                AudioPlaybackEngine.rescanLocalFolder(context, folder.id)
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                    Text(
+                                        text = "解除",
+                                        color = AurallisColors.DangerRed,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(AurallisColors.BgHeader)
+                                            .border(0.5.dp, AurallisColors.BorderControl, RoundedCornerShape(5.dp))
+                                            .clickable {
+                                                AudioPlaybackEngine.removeLocalFolder(context, folder.id)
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+
+                // Registered NAS / SMB Servers quick toggle & remove
+                if (uiState.smbServers.isNotEmpty()) {
+                    Text("登録済み NAS / SMB 共有", color = AurallisColors.TextMuted, fontSize = 10.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        uiState.smbServers.forEach { srv ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (srv.enabled) AurallisColors.BgControl else AurallisColors.BgOled)
+                                    .border(
+                                        0.75.dp,
+                                        if (srv.enabled) AurallisColors.IceBlue.copy(alpha = 0.6f) else AurallisColors.BorderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                                    ) {
+                                        ServerIcon(
+                                            color = if (srv.enabled) AurallisColors.IceBlue else AurallisColors.TextMuted,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = srv.displayTitle,
+                                            color = if (srv.enabled) AurallisColors.TextPrimary else AurallisColors.TextMuted,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Switch(
+                                        checked = srv.enabled,
+                                        onCheckedChange = { en ->
+                                            AudioPlaybackEngine.setSmbServerEnabled(context, srv.id, en)
+                                        }
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "再スキャン",
+                                        color = AurallisColors.IceBlue,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(AurallisColors.BgHeader)
+                                            .border(0.5.dp, AurallisColors.BorderControl, RoundedCornerShape(5.dp))
+                                            .clickable(enabled = !uiState.isScanning) {
+                                                AudioPlaybackEngine.connectAndLoadSmbLibrary(context, srv.copy(enabled = true), forceRescan = true)
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                    Text(
+                                        text = "解除",
+                                        color = AurallisColors.DangerRed,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(AurallisColors.BgHeader)
+                                            .border(0.5.dp, AurallisColors.BorderControl, RoundedCornerShape(5.dp))
+                                            .clickable {
+                                                AudioPlaybackEngine.deleteSmbServer(srv.id)
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+
                 Button(
                     onClick = {
                         onCloseDrawer()
@@ -168,17 +340,72 @@ fun SettingsDrawerContent(
                         contentColor = AurallisColors.BgChassis
                     )
                 ) {
-                    Text("フォルダを選択（microSD / 内蔵）", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("＋ フォルダを追加（microSD / 内蔵）", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedButton(
                     onClick = {
                         onCloseDrawer()
-                        onScanLibrary()
+                        onOpenSmb()
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("端末の音楽ライブラリをスキャン", color = AurallisColors.TextPrimary, fontSize = 12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ServerIcon(color = AurallisColors.IceBlue, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (uiState.smbServers.isNotEmpty()) "NAS / SMB 共有を追加・管理" else "NAS / SMB 共有ライブラリ",
+                            color = AurallisColors.IceBlue,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                if (uiState.localFolders.any { it.enabled } || uiState.smbServers.any { it.enabled } || uiState.mediaStoreEnabled) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            onCloseDrawer()
+                            AudioPlaybackEngine.rescanAllEnabledLibraries(context)
+                        },
+                        enabled = !uiState.isScanning,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (uiState.isScanning) "ライブラリを再スキャン中..." else "有効なライブラリをすべて再スキャン",
+                            color = AurallisColors.GoldBright,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                if (uiState.mediaStoreEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(AurallisColors.BgControl)
+                            .border(0.75.dp, AurallisColors.BorderSubtle, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("端末の音楽ライブラリ", color = AurallisColors.TextPrimary, fontSize = 11.sp)
+                        Switch(
+                            checked = uiState.mediaStoreEnabled,
+                            onCheckedChange = { AudioPlaybackEngine.setMediaStoreEnabled(context, it) }
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            onCloseDrawer()
+                            onScanLibrary()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("端末の音楽ライブラリをスキャン", color = AurallisColors.TextPrimary, fontSize = 12.sp)
+                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedButton(
@@ -189,6 +416,74 @@ fun SettingsDrawerContent(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("単体ファイルを開く", color = AurallisColors.TextSecondary, fontSize = 12.sp)
+                }
+            }
+
+            // Display & Navigation Settings (Drawer edge-swipe toggle + Album Grid columns)
+            AurallisCard(title = "表示 ＆ 操作設定") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("左端スワイプでメニューを開く", color = AurallisColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = "OFF 時は左上の ≡ ボタンのみで開きます",
+                            color = AurallisColors.TextMuted,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
+                    Switch(
+                        checked = settings.drawerSwipeEnabled,
+                        onCheckedChange = { AudioPlaybackEngine.updateDrawerSwipeEnabled(it) }
+                    )
+                }
+                HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("アルバム表示列数", color = AurallisColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = "${settings.albumGridColumns} 列（ピンチ拡縮可）",
+                        color = AurallisColors.Gold,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    (2..6).forEach { cols ->
+                        val active = settings.albumGridColumns == cols
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                                .border(
+                                    1.dp,
+                                    if (active) AurallisColors.Gold else AurallisColors.BorderSubtle,
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .clickable { AudioPlaybackEngine.updateAlbumGridColumns(cols) }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${cols}列",
+                                color = if (active) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
                 }
             }
 
@@ -482,10 +777,12 @@ fun SettingsDrawerContent(
 @Composable
 fun PlayerLibraryScreen(
     uiState: PlaybackUiState,
+    settings: DspSettings,
     libraryState: PlayerLibraryState,
     onOpenDrawer: () -> Unit,
     onScanLibrary: () -> Unit,
-    onPickFolder: () -> Unit
+    onPickFolder: () -> Unit,
+    onOpenSmb: () -> Unit
 ) {
     val activeView = libraryState.activeView
     val searchQuery = libraryState.searchQuery
@@ -638,7 +935,7 @@ fun PlayerLibraryScreen(
                 )
                 Text(
                     text = if (uiState.isScanning) {
-                        "ライブラリをスキャン中..."
+                        uiState.scanStatusMessage ?: "ライブラリをスキャン中..."
                     } else if (uiState.usbDacName != null && uiState.usbPermissionGranted) {
                         "${uiState.tracks.size} 曲 • ${uiState.usbDacName} [UAC2]"
                     } else {
@@ -761,6 +1058,17 @@ fun PlayerLibraryScreen(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
+                        onClick = onOpenSmb,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ServerIcon(color = AurallisColors.IceBlue, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("NAS / SMB 共有フォルダに接続", color = AurallisColors.IceBlue, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
                         onClick = onScanLibrary,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -809,14 +1117,97 @@ fun PlayerLibraryScreen(
         } else {
             when (activeView) {
                 LibraryView.ALBUMS -> {
-                    // 2-column square Album Art Grid with preserved scroll position & right-edge FastGridScrollbar
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    // Pinch-zoomable 2..6-column square Album Art Grid with responsive density & FastGridScrollbar
+                    val albumCols = settings.albumGridColumns.coerceIn(2, 6)
+                    val currentColsState by rememberUpdatedState(albumCols)
+                    var zoomBadgeVisible by remember { mutableStateOf(false) }
+                    var zoomBadgeToken by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(zoomBadgeToken) {
+                        if (zoomBadgeToken > 0) {
+                            zoomBadgeVisible = true
+                            delay(1300)
+                            zoomBadgeVisible = false
+                        }
+                    }
+
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    var zoomAccum = 1f
+                                    var pinching = false
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.isEmpty()) break
+                                        if (pressed.size >= 2) {
+                                            val zoom = event.calculateZoom()
+                                            if (zoom.isFinite() && zoom > 0f && abs(zoom - 1f) > 0.002f) {
+                                                zoomAccum *= zoom
+                                                if (!pinching && abs(zoomAccum - 1f) > 0.04f) {
+                                                    pinching = true
+                                                }
+                                                if (pinching) {
+                                                    event.changes.forEach { it.consume() }
+                                                    val cur = currentColsState
+                                                    if (zoomAccum <= 0.78f && cur < 6) {
+                                                        AudioPlaybackEngine.updateAlbumGridColumns(cur + 1)
+                                                        zoomAccum = 1f
+                                                        zoomBadgeToken++
+                                                    } else if (zoomAccum >= 1.28f && cur > 2) {
+                                                        AudioPlaybackEngine.updateAlbumGridColumns(cur - 1)
+                                                        zoomAccum = 1f
+                                                        zoomBadgeToken++
+                                                    }
+                                                }
+                                            }
+                                        } else if (pinching) {
+                                            // Consume trailing finger lift so pinching never triggers an accidental album tap
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                            }
+                    ) {
+                        val gridSpacing = when {
+                            albumCols <= 2 -> 12.dp
+                            albumCols == 3 -> 9.dp
+                            albumCols == 4 -> 7.dp
+                            else -> 5.dp
+                        }
+                        val cardPad = when {
+                            albumCols <= 2 -> 8.dp
+                            albumCols == 3 -> 6.dp
+                            albumCols == 4 -> 5.dp
+                            else -> 4.dp
+                        }
+                        val cardCorner = when {
+                            albumCols <= 2 -> 12.dp
+                            albumCols == 3 -> 10.dp
+                            else -> 8.dp
+                        }
+                        val availW = (maxWidth - 12.dp - 22.dp - gridSpacing * (albumCols - 1)).coerceAtLeast(100.dp)
+                        val cellWidthDp = availW / albumCols
+                        val showOverlayActions = cellWidthDp >= 98.dp
+                        val actionBtnSize = if (cellWidthDp >= 135.dp) 28.dp else 22.dp
+                        val actionIconSize = if (cellWidthDp >= 135.dp) 15.dp else 12.dp
+                        val actionPad = if (cellWidthDp >= 135.dp) 5.dp else 3.dp
+                        val showHiResBadge = cellWidthDp >= 78.dp
+                        val titleSp = when {
+                            cellWidthDp >= 135.dp -> 13.sp
+                            cellWidthDp >= 98.dp -> 11.sp
+                            else -> 10.sp
+                        }
+                        val showArtistRow = cellWidthDp >= 82.dp
+                        val showTrackCount = cellWidthDp >= 115.dp
+
                         LazyVerticalGrid(
                             state = albumGridState,
-                            columns = GridCells.Fixed(2),
+                            columns = GridCells.Fixed(albumCols),
                             contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 22.dp, bottom = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                            verticalArrangement = Arrangement.spacedBy(gridSpacing + 2.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(albums, key = { it.name }) { album ->
@@ -825,15 +1216,15 @@ fun PlayerLibraryScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(cardCorner))
                                         .background(AurallisColors.BgCard)
                                         .border(
                                             1.dp,
                                             if (isPlayingAlbum) AurallisColors.Gold else AurallisColors.BorderSubtle,
-                                            RoundedCornerShape(12.dp)
+                                            RoundedCornerShape(cardCorner)
                                         )
                                         .clickable { libraryState.selectedAlbum = album }
-                                        .padding(8.dp)
+                                        .padding(cardPad)
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -843,86 +1234,92 @@ fun PlayerLibraryScreen(
                                         TrackArtwork(
                                             track = album.coverTrack,
                                             highRes = false,
-                                            cornerRadius = 8.dp,
+                                            cornerRadius = (cardCorner - 3.dp).coerceAtLeast(4.dp),
                                             borderColor = if (isPlayingAlbum) AurallisColors.GoldDim else AurallisColors.BorderOled,
                                             modifier = Modifier.fillMaxSize()
                                         )
-                                        // Top-Right: ⋮ Add Album to Playlist
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(5.dp)
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .background(AurallisColors.BgOled.copy(alpha = 0.78f))
-                                                .border(0.75.dp, AurallisColors.BorderControl, CircleShape)
-                                                .clickable {
-                                                    val albumTracks = album.trackIndices.mapNotNull { uiState.tracks.getOrNull(it) }
-                                                    addToPlaylistTracks = albumTracks
-                                                    addToPlaylistTitle = album.name
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            MoreVertIcon(color = AurallisColors.TextPrimary, modifier = Modifier.size(16.dp))
+                                        if (showOverlayActions) {
+                                            // Top-Right: ⋮ Add Album to Playlist
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(actionPad)
+                                                    .size(actionBtnSize)
+                                                    .clip(CircleShape)
+                                                    .background(AurallisColors.BgOled.copy(alpha = 0.78f))
+                                                    .border(0.75.dp, AurallisColors.BorderControl, CircleShape)
+                                                    .clickable {
+                                                        val albumTracks = album.trackIndices.mapNotNull { uiState.tracks.getOrNull(it) }
+                                                        addToPlaylistTracks = albumTracks
+                                                        addToPlaylistTitle = album.name
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                MoreVertIcon(color = AurallisColors.TextPrimary, modifier = Modifier.size(actionIconSize))
+                                            }
+                                            // Bottom-Right: Favorite Heart button
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(actionPad)
+                                                    .size(actionBtnSize)
+                                                    .clip(CircleShape)
+                                                    .background(AurallisColors.BgOled.copy(alpha = 0.78f))
+                                                    .border(
+                                                        0.75.dp,
+                                                        if (isFavAlbum) AurallisColors.Gold else AurallisColors.BorderControl,
+                                                        CircleShape
+                                                    )
+                                                    .clickable { AudioPlaybackEngine.toggleFavoriteAlbum(album) },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                HeartIcon(
+                                                    filled = isFavAlbum,
+                                                    color = if (isFavAlbum) AurallisColors.GoldBright else AurallisColors.TextPrimary,
+                                                    modifier = Modifier.size(actionIconSize)
+                                                )
+                                            }
                                         }
-                                        // Bottom-Left: Hi-Res badge (moved from bottom-right so it never collides with heart!)
-                                        if (album.isHiRes) {
+                                        // Bottom-Left: Hi-Res badge
+                                        if (album.isHiRes && showHiResBadge) {
                                             HiResBadge(
                                                 modifier = Modifier
                                                     .align(Alignment.BottomStart)
-                                                    .padding(6.dp)
-                                            )
-                                        }
-                                        // Bottom-Right: Favorite Heart button (outline -> filled Champagne Gold)
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .padding(5.dp)
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .background(AurallisColors.BgOled.copy(alpha = 0.78f))
-                                                .border(
-                                                    0.75.dp,
-                                                    if (isFavAlbum) AurallisColors.Gold else AurallisColors.BorderControl,
-                                                    CircleShape
-                                                )
-                                                .clickable { AudioPlaybackEngine.toggleFavoriteAlbum(album) },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            HeartIcon(
-                                                filled = isFavAlbum,
-                                                color = if (isFavAlbum) AurallisColors.GoldBright else AurallisColors.TextPrimary,
-                                                modifier = Modifier.size(15.dp)
+                                                    .padding(actionPad)
                                             )
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Spacer(modifier = Modifier.height(if (cellWidthDp >= 110.dp) 7.dp else 4.dp))
                                     Text(
                                         text = album.name,
                                         color = if (isPlayingAlbum) AurallisColors.GoldBright else AurallisColors.TextPrimary,
-                                        fontSize = 13.sp,
+                                        fontSize = titleSp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = album.artist,
-                                            color = AurallisColors.TextSecondary,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(
-                                            text = "${album.trackIndices.size}曲",
-                                            color = AurallisColors.TextMuted,
-                                            fontSize = 10.sp
-                                        )
+                                    if (showArtistRow) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = album.artist,
+                                                color = AurallisColors.TextSecondary,
+                                                fontSize = if (cellWidthDp >= 135.dp) 11.sp else 9.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (showTrackCount) {
+                                                Text(
+                                                    text = "${album.trackIndices.size}曲",
+                                                    color = AurallisColors.TextMuted,
+                                                    fontSize = 10.sp
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -930,8 +1327,34 @@ fun PlayerLibraryScreen(
                         FastGridScrollbar(
                             state = albumGridState,
                             totalItems = albums.size,
+                            columns = albumCols,
                             modifier = Modifier.align(Alignment.CenterEnd)
                         )
+                        // Brief floating indicator pill while pinch-zooming columns
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = zoomBadgeVisible,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(AurallisColors.BgHeader.copy(alpha = 0.94f))
+                                    .border(1.dp, AurallisColors.Gold, RoundedCornerShape(18.dp))
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "アルバム表示：${albumCols} 列",
+                                    color = AurallisColors.GoldBright,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -2282,428 +2705,197 @@ fun NowPlayingFullScreen(
             )
         }
 
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(AurallisColors.BgCard.copy(alpha = 0.85f))
-                        .border(1.dp, AurallisColors.BorderSubtle, CircleShape)
-                        .clickable { onDismiss() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    ChevronIcon(up = false, color = AurallisColors.TextPrimary, modifier = Modifier.size(18.dp))
-                }
+            val screenW = maxWidth
+            val screenH = maxHeight
+            val isWideLandscape = screenW > screenH * 1.15f && screenH < 560.dp
+            val isCompactHeight = screenH < 740.dp
+            val horizontalPad = if (screenW > 520.dp) 26.dp else 20.dp
+            val verticalPad = if (isCompactHeight) 8.dp else 12.dp
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "Aurallis Core Player",
-                        color = AurallisColors.GoldBright,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.6.sp
-                    )
-                    if (uiState.rtSpeed > 0.01) {
-                        val sp = String.format("%.2fx", uiState.rtSpeed)
-                        Text(
-                            text = if (uiState.bitPerfectActive) "Bit-Perfect • $sp" else "FP64 • $sp",
-                            color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.TextMuted,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (showRta) AurallisColors.GoldDarkBg else AurallisColors.BgCard.copy(alpha = 0.85f))
-                        .border(1.dp, if (showRta) AurallisColors.Gold else AurallisColors.BorderSubtle, RoundedCornerShape(10.dp))
-                        .clickable { showRta = !showRta }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "RTA",
-                        color = if (showRta) AurallisColors.GoldBright else AurallisColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(1.0f))
-
-            // Hero Large Square Album Artwork — Tap to toggle Signal Path & DSP Detail Overlay!
-            Box(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.86f)
-                    .aspectRatio(1f)
-                    .shadow(26.dp, RoundedCornerShape(18.dp), ambientColor = AurallisColors.Gold, spotColor = Color.Black)
-                    .clip(RoundedCornerShape(18.dp))
-                    .clickable { showSignalDetail = !showSignalDetail }
+                    .fillMaxSize()
+                    .padding(horizontal = horizontalPad, vertical = verticalPad),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                TrackArtwork(
-                    track = track,
-                    highRes = true,
-                    cornerRadius = 18.dp,
-                    borderColor = AurallisColors.Gold.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxSize()
-                )
-                // Translucent Audio Engine & DSP Detail Overlay (on Artwork Tap)
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showSignalDetail,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier.fillMaxSize()
+                // 1. TOP BAR (always reserved & never clipped)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val pre = settings.preDsp
-                    val activePeqBands = pre.bands.count { it.enabled && kotlin.math.abs(it.gainDb) > 0.01 }
-                    val preParts = buildList {
-                        if (pre.peqEnabled) add("PEQ ON (${activePeqBands}B, Pre ${String.format("%+.1f", pre.peqPreampDb)}dB)")
-                        if (pre.crossfeedLevel > 0) add("${if (pre.crossfeedMode == 1) "ITD" else "BS2B"} Lv.${pre.crossfeedLevel}")
-                        if (pre.loudnessEnabled) add("ISO226")
-                        if (pre.nosSincComp) add("NOS補償")
-                        if (pre.invertPolarity) add("極性反転")
-                        if (kotlin.math.abs(pre.balanceDb) > 0.05) add("Bal ${String.format("%+.1f", pre.balanceDb)}dB")
-                    }
-                    val preSummary = if (preParts.isEmpty()) "Bypass" else preParts.joinToString(" • ")
-                    val org = settings.organic
-                    val orgSummary = if (org.enabled) {
-                        "${org.topology.label.substringBefore(' ')} (D:${org.drive.toInt()} I:${org.iron.toInt()} H:${org.harmonic.toInt()} ${if (org.voicing) "質感ON" else "Flat"})"
-                    } else {
-                        "Bypass"
-                    }
-                    val modOrShaperLabel = if (settings.outputMode == OutputMode.PCM) "PCM Shaper" else "DSD Modulator"
-                    val modOrShaperVal = if (settings.outputMode == OutputMode.PCM) settings.pcmShaperName else settings.modulatorName
-
-                    Column(
+                    Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(AurallisColors.BgOled.copy(alpha = 0.90f))
-                            .border(1.dp, AurallisColors.Gold.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
-                            .verticalScroll(rememberScrollState())
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(AurallisColors.BgCard.copy(alpha = 0.85f))
+                            .border(1.dp, AurallisColors.BorderSubtle, CircleShape)
+                            .clickable { onDismiss() },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        ChevronIcon(up = false, color = AurallisColors.TextPrimary, modifier = Modifier.size(18.dp))
+                    }
+
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Aurallis Core Player",
+                            color = AurallisColors.GoldBright,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp
+                        )
+                        if (uiState.rtSpeed > 0.01) {
+                            val sp = String.format("%.2fx", uiState.rtSpeed)
                             Text(
-                                text = "DSP ＆ SIGNAL DETAIL",
-                                color = AurallisColors.GoldBright,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.0.sp
-                            )
-                            Text(
-                                text = if (uiState.bitPerfectActive) "BIT-PERFECT" else "FP64",
-                                color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.Gold,
+                                text = if (uiState.bitPerfectActive) "Bit-Perfect • $sp" else "FP64 • $sp",
+                                color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.TextMuted,
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
-                        HorizontalDivider(color = AurallisColors.BorderSubtle)
-                        SignalDetailLine("INPUT", uiState.inputInfo)
-                        SignalDetailLine("OUTPUT", uiState.outputInfo, highlight = uiState.bitPerfectActive)
-                        SignalDetailLine("FILTER", "${settings.filterName} (${uiState.firTaps} taps)")
-                        SignalDetailLine(modOrShaperLabel.uppercase(), modOrShaperVal)
-                        SignalDetailLine("ORGANIC", orgSummary, accent = org.enabled)
-                        SignalDetailLine("PRE-DSP", preSummary)
-                        SignalDetailLine(
-                            "VOLUME",
-                            "${if (settings.muted) "MUTED" else String.format("%.1f dB", settings.volumeDb)} (上限 ${String.format("%.1f", settings.maxVolumeDb)} dB)"
-                        )
-                        SignalDetailLine(
-                            "HEADROOM",
-                            if (settings.safeHeadroom) {
-                                "ON • Peak ${String.format("%.1f", uiState.peakDbtp)} dBTP • GR ${String.format("%.1f", uiState.grDb)} dB"
-                            } else {
-                                "OFF"
-                            }
-                        )
-                        if (uiState.bitPerfectActive && uiState.usbPrimedUrbs > 0L) {
-                            SignalDetailLine(
-                                "USB IO",
-                                "UR:${uiState.usbUnderruns} IO:${uiState.usbIoDrains} XE:${uiState.usbIsoErrors} • Q:${uiState.usbMinInFlight}/${uiState.usbPrimedUrbs} • max:${uiState.usbMaxGapMs}ms"
-                            )
-                        }
-                        Spacer(modifier = Modifier.weight(1f))
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (showRta) AurallisColors.GoldDarkBg else AurallisColors.BgCard.copy(alpha = 0.85f))
+                            .border(1.dp, if (showRta) AurallisColors.Gold else AurallisColors.BorderSubtle, RoundedCornerShape(10.dp))
+                            .clickable { showRta = !showRta }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
                         Text(
-                            text = "タップしてジャケットに戻る",
-                            color = AurallisColors.TextMuted,
-                            fontSize = 10.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
+                            text = "RTA",
+                            color = if (showRta) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
-            }
 
-            if (showRta) {
-                Spacer(modifier = Modifier.height(14.dp))
-                AurallisSpectrumOled(telemetry = telemetry, barHeight = 58.dp)
-            }
+                if (isWideLandscape) {
+                    // Wide landscape 2-pane layout (Left: Artwork, Right: Controls)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .weight(0.44f)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val artSize = minOf(maxWidth, maxHeight).coerceAtLeast(96.dp)
+                            NowPlayingArtworkCard(
+                                track = track,
+                                uiState = uiState,
+                                settings = settings,
+                                showSignalDetail = showSignalDetail,
+                                onToggleDetail = { showSignalDetail = !showSignalDetail },
+                                artSize = artSize,
+                                detailWidth = if (showSignalDetail && artSize < 260.dp) minOf(maxWidth, 380.dp) else artSize,
+                                detailHeight = if (showSignalDetail && artSize < 260.dp) maxHeight else artSize
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(0.56f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            if (showRta) {
+                                AurallisSpectrumOled(telemetry = telemetry, barHeight = 42.dp)
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+                            NowPlayingControlsBlock(
+                                track = track,
+                                uiState = uiState,
+                                compact = true
+                            )
+                        }
+                    }
+                } else {
+                    // Portrait & Square / Foldable (e.g. Galaxy Fold 1:1):
+                    // Reserve top bar & full bottom controls FIRST; artwork scales cleanly inside remaining weight(1f) area!
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(vertical = if (isCompactHeight) 8.dp else 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val maxArtCap = if (maxWidth > 520.dp) 420.dp else maxWidth * 0.88f
+                        val artSize = minOf(maxWidth * 0.88f, maxHeight, maxArtCap).coerceAtLeast(88.dp)
+                        val expandDetail = showSignalDetail && artSize < 260.dp
+                        val detailW = if (expandDetail) minOf(maxWidth * 0.94f, 440.dp) else artSize
+                        val detailH = if (expandDetail) maxHeight.coerceAtLeast(artSize) else artSize
+                        NowPlayingArtworkCard(
+                            track = track,
+                            uiState = uiState,
+                            settings = settings,
+                            showSignalDetail = showSignalDetail,
+                            onToggleDetail = { showSignalDetail = !showSignalDetail },
+                            artSize = artSize,
+                            detailWidth = detailW,
+                            detailHeight = detailH
+                        )
+                    }
 
-            Spacer(modifier = Modifier.height(18.dp))
+                    if (showRta) {
+                        Box(modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp)) {
+                            AurallisSpectrumOled(
+                                telemetry = telemetry,
+                                barHeight = if (isCompactHeight) 44.dp else 58.dp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(if (isCompactHeight) 8.dp else 14.dp))
+                    }
 
-            // Concise Audio Signal Pill + Hi-Res Badge (omits '→ ...' on native passthrough!)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (uiState.currentTrackHiRes || track?.isHiRes == true) {
-                    HiResBadge()
+                    // Bottom controls block — guaranteed visible & comfortably tappable on every aspect ratio!
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 520.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        NowPlayingControlsBlock(
+                            track = track,
+                            uiState = uiState,
+                            compact = isCompactHeight
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(if (isCompactHeight) 10.dp else 18.dp))
                 }
-                val rateSummary = when {
-                    uiState.isNativePassthrough && uiState.compactInputInfo.isNotBlank() -> uiState.compactInputInfo
-                    uiState.compactOutputInfo.isNotBlank() -> "${uiState.compactInputInfo} → ${uiState.compactOutputInfo}"
-                    else -> uiState.inputInfo
-                }
+
+                // Bottom Upward Chevron Button (Tap or Swipe Up -> Volume / Organic / PEQ Sheet)
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
-                        .background(AurallisColors.BgOled.copy(alpha = 0.85f))
-                        .border(
-                            1.dp,
-                            if (uiState.bitPerfectActive) AurallisColors.EmeraldBorder else AurallisColors.GoldDim,
-                            RoundedCornerShape(20.dp)
-                        )
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = rateSummary,
-                        color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.GoldBright,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Track Title & Artist
-            Text(
-                text = track?.title ?: "曲を選択してください",
-                color = AurallisColors.TextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            val subline = listOfNotNull(
-                track?.artist?.takeIf { it.isNotBlank() },
-                track?.album?.takeIf { it.isNotBlank() }
-            ).joinToString(" — ")
-            if (subline.isNotBlank()) {
-                Text(
-                    text = subline,
-                    color = AurallisColors.TextSecondary,
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(modifier = Modifier.height(22.dp))
-
-            // Qobuz-style Softly Glowing Champagne Gold Seek Bar
-            val dur = uiState.durationSec.coerceAtLeast(1.0)
-            var seeking by remember { mutableStateOf(false) }
-            var seekFrac by remember { mutableFloatStateOf(0f) }
-            val liveFrac = (uiState.positionSec / dur).toFloat().coerceIn(0f, 1f)
-
-            GlowingSeekBar(
-                progress = if (seeking) seekFrac else liveFrac,
-                enabled = uiState.isPlaying && uiState.durationSec > 0.0,
-                onSeekStart = { seeking = true },
-                onSeekChange = { seekFrac = it },
-                onSeekFinish = {
-                    AudioPlaybackEngine.seekTo(it * dur)
-                    seeking = false
-                }
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = formatTimeMs(if (seeking) seekFrac * dur else uiState.positionSec),
-                    color = AurallisColors.Gold,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    text = formatTimeMs(uiState.durationSec),
-                    color = AurallisColors.TextMuted,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            // Main Transport Controls (100% Crisp Monochrome Vector Icons)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(AurallisColors.BgCard)
-                        .border(1.dp, AurallisColors.BorderSubtle, CircleShape)
-                        .clickable { AudioPlaybackEngine.prevTrack() },
+                        .background(AurallisColors.BgCard.copy(alpha = 0.78f))
+                        .border(1.dp, AurallisColors.BorderSubtle, RoundedCornerShape(20.dp))
+                        .clickable { showControlsSheet = true }
+                        .padding(horizontal = 24.dp, vertical = if (isCompactHeight) 6.dp else 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    PrevTrackIcon(color = AurallisColors.TextPrimary, modifier = Modifier.size(22.dp))
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(68.dp)
-                        .shadow(18.dp, CircleShape, ambientColor = AurallisColors.GoldBright, spotColor = AurallisColors.Gold)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(AurallisColors.GoldBright, AurallisColors.Gold)))
-                        .clickable { AudioPlaybackEngine.togglePlayPause() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (uiState.isPlaying && !uiState.isPaused) {
-                        PauseIcon(color = AurallisColors.BgChassis, modifier = Modifier.size(28.dp))
-                    } else {
-                        PlayIcon(color = AurallisColors.BgChassis, modifier = Modifier.size(28.dp))
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(AurallisColors.BgCard)
-                        .border(1.dp, AurallisColors.BorderSubtle, CircleShape)
-                        .clickable { AudioPlaybackEngine.nextTrack() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    NextTrackIcon(color = AurallisColors.TextPrimary, modifier = Modifier.size(22.dp))
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Secondary Controls Row: Shuffle • Repeat • Favorite Heart (Heart on the right!)
-            val isCurFav = track != null && (track.stableKey in uiState.favoriteKeys || track.uri.toString() in uiState.favoriteKeys)
-            val repeatActive = uiState.repeatMode != RepeatMode.OFF
-            Row(
-                modifier = Modifier.fillMaxWidth(0.76f),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Left: Shuffle Toggle
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(if (uiState.shuffleEnabled) AurallisColors.GoldDarkBg else Color.Transparent)
-                        .border(
-                            1.dp,
-                            if (uiState.shuffleEnabled) AurallisColors.Gold else AurallisColors.BorderSubtle.copy(alpha = 0.65f),
-                            CircleShape
-                        )
-                        .clickable { AudioPlaybackEngine.toggleShuffle() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    ShuffleIcon(
-                        color = if (uiState.shuffleEnabled) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                    ChevronIcon(
+                        up = true,
+                        color = AurallisColors.GoldBright,
+                        strokeWidthDp = 2.4.dp,
                         modifier = Modifier.size(20.dp)
                     )
                 }
-
-                // Center: Repeat Mode Cycle (OFF -> ALL -> ONE)
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(if (repeatActive) AurallisColors.GoldDarkBg else Color.Transparent)
-                        .border(
-                            1.dp,
-                            if (repeatActive) AurallisColors.Gold else AurallisColors.BorderSubtle.copy(alpha = 0.65f),
-                            CircleShape
-                        )
-                        .clickable { AudioPlaybackEngine.cycleRepeatMode() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    RepeatIcon(
-                        one = uiState.repeatMode == RepeatMode.ONE,
-                        color = if (repeatActive) AurallisColors.GoldBright else AurallisColors.TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                // Right: Favorite Heart Toggle
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(if (isCurFav) AurallisColors.GoldDarkBg else Color.Transparent)
-                        .border(
-                            1.dp,
-                            if (isCurFav) AurallisColors.Gold else AurallisColors.BorderSubtle.copy(alpha = 0.65f),
-                            CircleShape
-                        )
-                        .clickable(enabled = track != null) {
-                            track?.let { AudioPlaybackEngine.toggleFavoriteTrack(it) }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    HeartIcon(
-                        filled = isCurFav,
-                        color = if (isCurFav) AurallisColors.GoldBright else AurallisColors.TextSecondary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(0.85f))
-
-            // Bottom Upward Chevron Button (Tap or Swipe Up -> Volume / Organic / PEQ Sheet)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(AurallisColors.BgCard.copy(alpha = 0.78f))
-                    .border(1.dp, AurallisColors.BorderSubtle, RoundedCornerShape(20.dp))
-                    .clickable { showControlsSheet = true }
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                ChevronIcon(
-                    up = true,
-                    color = AurallisColors.GoldBright,
-                    strokeWidthDp = 2.4.dp,
-                    modifier = Modifier.size(22.dp)
-                )
             }
         }
 
@@ -2730,10 +2922,12 @@ fun NowPlayingFullScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .widthIn(max = 560.dp)
                     .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                     .background(AurallisColors.BgHeader)
                     .border(1.dp, AurallisColors.BorderControl, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                     .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -2922,6 +3116,363 @@ fun NowPlayingFullScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingArtworkCard(
+    track: TrackItem?,
+    uiState: PlaybackUiState,
+    settings: DspSettings,
+    showSignalDetail: Boolean,
+    onToggleDetail: () -> Unit,
+    artSize: Dp,
+    detailWidth: Dp,
+    detailHeight: Dp
+) {
+    val boxW = if (showSignalDetail) detailWidth else artSize
+    val boxH = if (showSignalDetail) detailHeight else artSize
+    val corner = if (artSize >= 180.dp) 18.dp else 12.dp
+
+    Box(
+        modifier = Modifier
+            .width(boxW)
+            .height(boxH)
+            .shadow(22.dp, RoundedCornerShape(corner), ambientColor = AurallisColors.Gold, spotColor = Color.Black)
+            .clip(RoundedCornerShape(corner))
+            .clickable { onToggleDetail() },
+        contentAlignment = Alignment.Center
+    ) {
+        TrackArtwork(
+            track = track,
+            highRes = true,
+            cornerRadius = corner,
+            borderColor = AurallisColors.Gold.copy(alpha = 0.45f),
+            modifier = Modifier.size(artSize)
+        )
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showSignalDetail,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val pre = settings.preDsp
+            val activePeqBands = pre.bands.count { it.enabled && abs(it.gainDb) > 0.01 }
+            val preParts = buildList {
+                if (pre.peqEnabled) add("PEQ ON (${activePeqBands}B, Pre ${String.format("%+.1f", pre.peqPreampDb)}dB)")
+                if (pre.crossfeedLevel > 0) add("${if (pre.crossfeedMode == 1) "ITD" else "BS2B"} Lv.${pre.crossfeedLevel}")
+                if (pre.loudnessEnabled) add("ISO226")
+                if (pre.nosSincComp) add("NOS補償")
+                if (pre.invertPolarity) add("極性反転")
+                if (abs(pre.balanceDb) > 0.05) add("Bal ${String.format("%+.1f", pre.balanceDb)}dB")
+            }
+            val preSummary = if (preParts.isEmpty()) "Bypass" else preParts.joinToString(" • ")
+            val org = settings.organic
+            val orgSummary = if (org.enabled) {
+                "${org.topology.label.substringBefore(' ')} (D:${org.drive.toInt()} I:${org.iron.toInt()} H:${org.harmonic.toInt()} ${if (org.voicing) "質感ON" else "Flat"})"
+            } else {
+                "Bypass"
+            }
+            val modOrShaperLabel = if (settings.outputMode == OutputMode.PCM) "PCM Shaper" else "DSD Modulator"
+            val modOrShaperVal = if (settings.outputMode == OutputMode.PCM) settings.pcmShaperName else settings.modulatorName
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(AurallisColors.BgOled.copy(alpha = 0.92f))
+                    .border(1.dp, AurallisColors.Gold.copy(alpha = 0.65f), RoundedCornerShape(corner))
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "DSP ＆ SIGNAL DETAIL",
+                        color = AurallisColors.GoldBright,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.0.sp
+                    )
+                    Text(
+                        text = if (uiState.bitPerfectActive) "BIT-PERFECT" else "FP64",
+                        color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.Gold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                HorizontalDivider(color = AurallisColors.BorderSubtle)
+                if (track?.isSmb == true) {
+                    SignalDetailLine("SOURCE", "SMB2/3 (8MB 先読みキャッシュ)")
+                }
+                SignalDetailLine("INPUT", uiState.inputInfo)
+                SignalDetailLine("OUTPUT", uiState.outputInfo, highlight = uiState.bitPerfectActive)
+                SignalDetailLine("FILTER", "${settings.filterName} (${uiState.firTaps} taps)")
+                SignalDetailLine(modOrShaperLabel.uppercase(), modOrShaperVal)
+                SignalDetailLine("ORGANIC", orgSummary, accent = org.enabled)
+                SignalDetailLine("PRE-DSP", preSummary)
+                SignalDetailLine(
+                    "VOLUME",
+                    "${if (settings.muted) "MUTED" else String.format("%.1f dB", settings.volumeDb)} (上限 ${String.format("%.1f", settings.maxVolumeDb)} dB)"
+                )
+                SignalDetailLine(
+                    "HEADROOM",
+                    if (settings.safeHeadroom) {
+                        "ON • Peak ${String.format("%.1f", uiState.peakDbtp)} dBTP • GR ${String.format("%.1f", uiState.grDb)} dB"
+                    } else {
+                        "OFF"
+                    }
+                )
+                if (uiState.bitPerfectActive && uiState.usbPrimedUrbs > 0L) {
+                    SignalDetailLine(
+                        "USB IO",
+                        "UR:${uiState.usbUnderruns} IO:${uiState.usbIoDrains} XE:${uiState.usbIsoErrors} • Q:${uiState.usbMinInFlight}/${uiState.usbPrimedUrbs} • max:${uiState.usbMaxGapMs}ms"
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "タップしてジャケットに戻る",
+                    color = AurallisColors.TextMuted,
+                    fontSize = 10.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingControlsBlock(
+    track: TrackItem?,
+    uiState: PlaybackUiState,
+    compact: Boolean
+) {
+    // Concise Audio Signal Pill + Hi-Res Badge (omits '→ ...' on native passthrough!)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (uiState.currentTrackHiRes || track?.isHiRes == true) {
+            HiResBadge()
+        }
+        val rateSummary = when {
+            uiState.isNativePassthrough && uiState.compactInputInfo.isNotBlank() -> uiState.compactInputInfo
+            uiState.compactOutputInfo.isNotBlank() -> "${uiState.compactInputInfo} → ${uiState.compactOutputInfo}"
+            else -> uiState.inputInfo
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(20.dp))
+                .background(AurallisColors.BgOled.copy(alpha = 0.85f))
+                .border(
+                    1.dp,
+                    if (uiState.bitPerfectActive) AurallisColors.EmeraldBorder else AurallisColors.GoldDim,
+                    RoundedCornerShape(20.dp)
+                )
+                .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 5.dp)
+        ) {
+            Text(
+                text = rateSummary,
+                color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.GoldBright,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(if (compact) 8.dp else 14.dp))
+
+    // Track Title & Artist
+    Text(
+        text = track?.title ?: "曲を選択してください",
+        color = AurallisColors.TextPrimary,
+        fontSize = if (compact) 18.sp else 20.sp,
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.Center,
+        maxLines = if (compact) 1 else 2,
+        overflow = TextOverflow.Ellipsis
+    )
+    Spacer(modifier = Modifier.height(3.dp))
+    val subline = listOfNotNull(
+        track?.artist?.takeIf { it.isNotBlank() },
+        track?.album?.takeIf { it.isNotBlank() }
+    ).joinToString(" — ")
+    if (subline.isNotBlank()) {
+        Text(
+            text = subline,
+            color = AurallisColors.TextSecondary,
+            fontSize = if (compact) 12.sp else 13.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+
+    Spacer(modifier = Modifier.height(if (compact) 10.dp else 20.dp))
+
+    // Qobuz-style Softly Glowing Champagne Gold Seek Bar
+    val dur = uiState.durationSec.coerceAtLeast(1.0)
+    var seeking by remember { mutableStateOf(false) }
+    var seekFrac by remember { mutableFloatStateOf(0f) }
+    val liveFrac = (uiState.positionSec / dur).toFloat().coerceIn(0f, 1f)
+
+    GlowingSeekBar(
+        progress = if (seeking) seekFrac else liveFrac,
+        enabled = uiState.isPlaying && uiState.durationSec > 0.0,
+        onSeekStart = { seeking = true },
+        onSeekChange = { seekFrac = it },
+        onSeekFinish = {
+            AudioPlaybackEngine.seekTo(it * dur)
+            seeking = false
+        }
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = formatTimeMs(if (seeking) seekFrac * dur else uiState.positionSec),
+            color = AurallisColors.Gold,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace
+        )
+        Text(
+            text = formatTimeMs(uiState.durationSec),
+            color = AurallisColors.TextMuted,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace
+        )
+    }
+
+    Spacer(modifier = Modifier.height(if (compact) 10.dp else 18.dp))
+
+    // Main Transport Controls (100% Crisp Monochrome Vector Icons)
+    val skipSize = if (compact) 46.dp else 50.dp
+    val playSize = if (compact) 62.dp else 68.dp
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(skipSize)
+                .clip(CircleShape)
+                .background(AurallisColors.BgCard)
+                .border(1.dp, AurallisColors.BorderSubtle, CircleShape)
+                .clickable { AudioPlaybackEngine.prevTrack() },
+            contentAlignment = Alignment.Center
+        ) {
+            PrevTrackIcon(color = AurallisColors.TextPrimary, modifier = Modifier.size(if (compact) 20.dp else 22.dp))
+        }
+
+        Box(
+            modifier = Modifier
+                .size(playSize)
+                .shadow(18.dp, CircleShape, ambientColor = AurallisColors.GoldBright, spotColor = AurallisColors.Gold)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(AurallisColors.GoldBright, AurallisColors.Gold)))
+                .clickable { AudioPlaybackEngine.togglePlayPause() },
+            contentAlignment = Alignment.Center
+        ) {
+            if (uiState.isPlaying && !uiState.isPaused) {
+                PauseIcon(color = AurallisColors.BgChassis, modifier = Modifier.size(if (compact) 25.dp else 28.dp))
+            } else {
+                PlayIcon(color = AurallisColors.BgChassis, modifier = Modifier.size(if (compact) 25.dp else 28.dp))
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .size(skipSize)
+                .clip(CircleShape)
+                .background(AurallisColors.BgCard)
+                .border(1.dp, AurallisColors.BorderSubtle, CircleShape)
+                .clickable { AudioPlaybackEngine.nextTrack() },
+            contentAlignment = Alignment.Center
+        ) {
+            NextTrackIcon(color = AurallisColors.TextPrimary, modifier = Modifier.size(if (compact) 20.dp else 22.dp))
+        }
+    }
+
+    Spacer(modifier = Modifier.height(if (compact) 10.dp else 16.dp))
+
+    // Secondary Controls Row: Shuffle • Repeat • Favorite Heart (Heart on the right!)
+    val isCurFav = track != null && (track.stableKey in uiState.favoriteKeys || track.uri.toString() in uiState.favoriteKeys)
+    val repeatActive = uiState.repeatMode != RepeatMode.OFF
+    val secSize = if (compact) 38.dp else 42.dp
+    Row(
+        modifier = Modifier.fillMaxWidth(0.76f),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(secSize)
+                .clip(CircleShape)
+                .background(if (uiState.shuffleEnabled) AurallisColors.GoldDarkBg else Color.Transparent)
+                .border(
+                    1.dp,
+                    if (uiState.shuffleEnabled) AurallisColors.Gold else AurallisColors.BorderSubtle.copy(alpha = 0.65f),
+                    CircleShape
+                )
+                .clickable { AudioPlaybackEngine.toggleShuffle() },
+            contentAlignment = Alignment.Center
+        ) {
+            ShuffleIcon(
+                color = if (uiState.shuffleEnabled) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                modifier = Modifier.size(if (compact) 18.dp else 20.dp)
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(secSize)
+                .clip(CircleShape)
+                .background(if (repeatActive) AurallisColors.GoldDarkBg else Color.Transparent)
+                .border(
+                    1.dp,
+                    if (repeatActive) AurallisColors.Gold else AurallisColors.BorderSubtle.copy(alpha = 0.65f),
+                    CircleShape
+                )
+                .clickable { AudioPlaybackEngine.cycleRepeatMode() },
+            contentAlignment = Alignment.Center
+        ) {
+            RepeatIcon(
+                one = uiState.repeatMode == RepeatMode.ONE,
+                color = if (repeatActive) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                modifier = Modifier.size(if (compact) 18.dp else 20.dp)
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(secSize + 2.dp)
+                .clip(CircleShape)
+                .background(if (isCurFav) AurallisColors.GoldDarkBg else Color.Transparent)
+                .border(
+                    1.dp,
+                    if (isCurFav) AurallisColors.Gold else AurallisColors.BorderSubtle.copy(alpha = 0.65f),
+                    CircleShape
+                )
+                .clickable(enabled = track != null) {
+                    track?.let { AudioPlaybackEngine.toggleFavoriteTrack(it) }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            HeartIcon(
+                filled = isCurFav,
+                color = if (isCurFav) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                modifier = Modifier.size(if (compact) 19.dp else 22.dp)
+            )
         }
     }
 }

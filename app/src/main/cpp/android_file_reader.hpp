@@ -3,6 +3,7 @@
 #include "aurallis/dsp.hpp"
 #include "dr_flac.h"
 
+#include <jni.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -42,23 +43,49 @@ public:
             ::close(dup_fd);
             return false;
         }
-        bool ok = false;
-        if (ext_lower == "flac") ok = try_open_flac();
-        else if (ext_lower == "wav" || ext_lower == "wave") ok = try_open_wav();
-        else if (ext_lower == "aif" || ext_lower == "aiff" || ext_lower == "aifc") ok = try_open_aiff();
-        else if (ext_lower == "dsf") ok = try_open_dsf();
-        else {
-            // Auto-probe by magic bytes
-            if (try_open_flac()) ok = true;
-            else if (seek_abs(0) && try_open_wav()) ok = true;
-            else if (seek_abs(0) && try_open_aiff()) ok = true;
-            else if (seek_abs(0) && try_open_dsf()) ok = true;
-        }
+        bool ok = open_dispatch(ext_lower);
         if (!ok) close();
         return ok;
     }
 
-    void close() {
+    bool open_callback(JNIEnv* env, jobject source, int64_t total_size, const std::string& ext_lower) {
+        close(env);
+        if (!env || !source || total_size <= 0) return false;
+        env->GetJavaVM(&jni_vm_);
+        jclass cls = env->GetObjectClass(source);
+        if (!cls) return false;
+        jmethodID mid = env->GetMethodID(cls, "readAt", "(J[BII)I");
+        env->DeleteLocalRef(cls);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return false;
+        }
+        if (!mid) return false;
+
+        jbyteArray local_buf = env->NewByteArray(262144);
+        if (!local_buf) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            return false;
+        }
+        cb_source_ = env->NewGlobalRef(source);
+        cb_jbuf_ = static_cast<jbyteArray>(env->NewGlobalRef(local_buf));
+        env->DeleteLocalRef(local_buf);
+        if (!cb_source_ || !cb_jbuf_) {
+            close(env);
+            return false;
+        }
+        cb_read_mid_ = mid;
+        cb_jbuf_cap_ = 262144;
+        cb_pos_ = 0;
+        cb_size_ = total_size;
+
+        EnvScope scope(this, env);
+        bool ok = open_dispatch(ext_lower);
+        if (!ok) close(env);
+        return ok;
+    }
+
+    void close(JNIEnv* env = nullptr) {
         if (flac_) {
             drflac_close(flac_);
             flac_ = nullptr;
@@ -67,6 +94,23 @@ public:
             std::fclose(file_);
             file_ = nullptr;
         }
+        if (cb_source_ || cb_jbuf_) {
+            JNIEnv* e = env;
+            if (!e && jni_vm_) {
+                jni_vm_->GetEnv(reinterpret_cast<void**>(&e), JNI_VERSION_1_6);
+            }
+            if (e) {
+                if (cb_source_) e->DeleteGlobalRef(cb_source_);
+                if (cb_jbuf_) e->DeleteGlobalRef(cb_jbuf_);
+            }
+            cb_source_ = nullptr;
+            cb_jbuf_ = nullptr;
+            cb_read_mid_ = nullptr;
+            cb_jbuf_cap_ = 0;
+            cb_pos_ = 0;
+            cb_size_ = 0;
+        }
+        cur_env_ = nullptr;
         backend_ = Backend::none;
         info_ = {};
         pos_frames_ = 0;
@@ -81,9 +125,10 @@ public:
     bool is_open() const { return backend_ != Backend::none; }
     const NativeTrackInfo& info() const { return info_; }
 
-    size_t read(std::vector<Frame>& out, size_t max_frames) {
+    size_t read(std::vector<Frame>& out, size_t max_frames, JNIEnv* env = nullptr) {
         out.clear();
         if (!is_open() || !max_frames) return 0;
+        EnvScope scope(this, env);
         switch (backend_) {
             case Backend::wav:  return read_wav(out, max_frames);
             case Backend::aiff: return read_aiff(out, max_frames);
@@ -93,8 +138,9 @@ public:
         }
     }
 
-    void seek(double seconds) {
+    void seek(double seconds, JNIEnv* env = nullptr) {
         if (!is_open()) return;
+        EnvScope scope(this, env);
         const double clamped = std::clamp(seconds, 0.0, std::max(0.0, info_.duration_sec));
         if (backend_ == Backend::flac && flac_) {
             const uint64_t target = std::min<uint64_t>(total_frames_, static_cast<uint64_t>(std::llround(clamped * info_.sample_rate)));
@@ -119,9 +165,26 @@ public:
     }
 
 private:
+    struct EnvScope {
+        AndroidNativeFileReader* self;
+        JNIEnv* prev;
+        EnvScope(AndroidNativeFileReader* s, JNIEnv* e) : self(s), prev(s->cur_env_) {
+            if (e) self->cur_env_ = e;
+        }
+        ~EnvScope() { self->cur_env_ = prev; }
+    };
+
     enum class Backend { none, wav, aiff, dsf, flac };
     Backend backend_ = Backend::none;
     FILE* file_ = nullptr;
+    JavaVM* jni_vm_ = nullptr;
+    JNIEnv* cur_env_ = nullptr;
+    jobject cb_source_ = nullptr;
+    jmethodID cb_read_mid_ = nullptr;
+    jbyteArray cb_jbuf_ = nullptr;
+    size_t cb_jbuf_cap_ = 0;
+    int64_t cb_pos_ = 0;
+    int64_t cb_size_ = 0;
     drflac* flac_ = nullptr;
     std::vector<int32_t> flac_pcm_buf_;
     NativeTrackInfo info_{};
@@ -146,14 +209,80 @@ private:
     std::vector<double> dsf_taps_, dsf_hist_l_, dsf_hist_r_;
     size_t dsf_hist_pos_ = 0;
 
+    bool open_dispatch(const std::string& ext_lower) {
+        if (ext_lower == "flac") return try_open_flac();
+        if (ext_lower == "wav" || ext_lower == "wave") return try_open_wav();
+        if (ext_lower == "aif" || ext_lower == "aiff" || ext_lower == "aifc") return try_open_aiff();
+        if (ext_lower == "dsf") return try_open_dsf();
+        if (try_open_flac()) return true;
+        if (seek_abs(0) && try_open_wav()) return true;
+        if (seek_abs(0) && try_open_aiff()) return true;
+        if (seek_abs(0) && try_open_dsf()) return true;
+        return false;
+    }
+
+    size_t stream_read(void* dst, size_t bytes) {
+        if (!dst || bytes == 0) return 0;
+        if (file_) return std::fread(dst, 1, bytes, file_);
+        if (cb_source_ && cur_env_ && cb_read_mid_ && cb_jbuf_) {
+            if (cb_pos_ >= cb_size_) return 0;
+            auto* out = static_cast<uint8_t*>(dst);
+            size_t total = 0;
+            while (total < bytes && cb_pos_ < cb_size_) {
+                const size_t avail = static_cast<size_t>(cb_size_ - cb_pos_);
+                const size_t chunk = std::min(bytes - total, std::min(cb_jbuf_cap_, avail));
+                const jint got = cur_env_->CallIntMethod(
+                    cb_source_, cb_read_mid_,
+                    static_cast<jlong>(cb_pos_), cb_jbuf_, static_cast<jint>(0), static_cast<jint>(chunk));
+                if (cur_env_->ExceptionCheck()) {
+                    cur_env_->ExceptionClear();
+                    break;
+                }
+                if (got <= 0) break;
+                cur_env_->GetByteArrayRegion(cb_jbuf_, 0, got, reinterpret_cast<jbyte*>(out + total));
+                if (cur_env_->ExceptionCheck()) {
+                    cur_env_->ExceptionClear();
+                    break;
+                }
+                cb_pos_ += static_cast<int64_t>(got);
+                total += static_cast<size_t>(got);
+                if (static_cast<size_t>(got) < chunk) break;
+            }
+            return total;
+        }
+        return 0;
+    }
+
+    bool stream_seek(int64_t offset, int whence) {
+        if (file_) return ::fseeko(file_, static_cast<off_t>(offset), whence) == 0;
+        if (cb_source_) {
+            int64_t next = cb_pos_;
+            if (whence == SEEK_SET) next = offset;
+            else if (whence == SEEK_CUR) next = cb_pos_ + offset;
+            else if (whence == SEEK_END) next = cb_size_ + offset;
+            else return false;
+            if (next < 0 || next > cb_size_) return false;
+            cb_pos_ = next;
+            return true;
+        }
+        return false;
+    }
+
+    int64_t stream_tell() const {
+        if (file_) return static_cast<int64_t>(::ftello(file_));
+        if (cb_source_) return cb_pos_;
+        return -1;
+    }
+
     bool read_exact(void* dst, size_t bytes) {
-        return file_ && std::fread(dst, 1, bytes, file_) == bytes;
+        return stream_read(dst, bytes) == bytes;
     }
     bool seek_abs(uint64_t off) {
-        return file_ && ::fseeko(file_, static_cast<off_t>(off), SEEK_SET) == 0;
+        return stream_seek(static_cast<int64_t>(off), SEEK_SET);
     }
     uint64_t tell_pos() {
-        return file_ ? static_cast<uint64_t>(::ftello(file_)) : 0;
+        const int64_t p = stream_tell();
+        return p >= 0 ? static_cast<uint64_t>(p) : 0;
     }
 
     static bool supported_pcm(uint32_t rate) {
@@ -191,20 +320,19 @@ private:
 
     static size_t flac_on_read(void* user, void* out, size_t bytes) {
         auto* self = static_cast<AndroidNativeFileReader*>(user);
-        return self->file_ ? std::fread(out, 1, bytes, self->file_) : 0;
+        return self->stream_read(out, bytes);
     }
     static drflac_bool32 flac_on_seek(void* user, int offset, drflac_seek_origin origin) {
         auto* self = static_cast<AndroidNativeFileReader*>(user);
-        if (!self->file_) return DRFLAC_FALSE;
         int whence = SEEK_SET;
         if (origin == DRFLAC_SEEK_CUR) whence = SEEK_CUR;
         else if (origin == DRFLAC_SEEK_END) whence = SEEK_END;
-        return ::fseeko(self->file_, static_cast<off_t>(offset), whence) == 0 ? DRFLAC_TRUE : DRFLAC_FALSE;
+        return self->stream_seek(static_cast<int64_t>(offset), whence) ? DRFLAC_TRUE : DRFLAC_FALSE;
     }
     static drflac_bool32 flac_on_tell(void* user, drflac_int64* cursor) {
         auto* self = static_cast<AndroidNativeFileReader*>(user);
-        if (!self->file_ || !cursor) return DRFLAC_FALSE;
-        const off_t pos = ::ftello(self->file_);
+        if (!cursor) return DRFLAC_FALSE;
+        const int64_t pos = self->stream_tell();
         if (pos < 0) return DRFLAC_FALSE;
         *cursor = static_cast<drflac_int64>(pos);
         return DRFLAC_TRUE;
@@ -301,7 +429,7 @@ private:
         if (pos_frames_ >= total_frames_) return 0;
         const size_t n = static_cast<size_t>(std::min<uint64_t>(max_frames, total_frames_ - pos_frames_));
         raw_buf_.resize(n * block_align_);
-        const size_t bytes_got = std::fread(raw_buf_.data(), 1, raw_buf_.size(), file_);
+        const size_t bytes_got = stream_read(raw_buf_.data(), raw_buf_.size());
         const size_t got = bytes_got / block_align_;
         if (!got) return 0;
         out.resize(got);
@@ -391,7 +519,7 @@ private:
         if (pos_frames_ >= total_frames_) return 0;
         const size_t n = static_cast<size_t>(std::min<uint64_t>(max_frames, total_frames_ - pos_frames_));
         raw_buf_.resize(n * block_align_);
-        const size_t got = std::fread(raw_buf_.data(), 1, raw_buf_.size(), file_) / block_align_;
+        const size_t got = stream_read(raw_buf_.data(), raw_buf_.size()) / block_align_;
         if (!got) return 0;
         out.resize(got);
         const size_t bps = wav_bits_ / 8;
@@ -497,7 +625,7 @@ private:
                 if (!dsf_block_loaded_) {
                     const uint64_t off = data_offset_ + dsf_cur_block_ * uint64_t(dsf_block_bytes_) * dsf_channels_;
                     if (!seek_abs(off)) return out.size();
-                    const size_t got = std::fread(dsf_buf_.data(), 1, dsf_buf_.size(), file_);
+                    const size_t got = stream_read(dsf_buf_.data(), dsf_buf_.size());
                     if (got < dsf_buf_.size()) {
                         std::fill(dsf_buf_.begin() + static_cast<std::ptrdiff_t>(got), dsf_buf_.end(), 0x69);
                     }

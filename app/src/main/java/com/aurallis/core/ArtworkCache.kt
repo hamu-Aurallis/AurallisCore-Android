@@ -39,12 +39,20 @@ import kotlinx.coroutines.withContext
  * and falls back gracefully to a refined Aurallis Obsidian + Champagne Gold monogram.
  */
 object ArtworkCache {
-    private val cache = object : LruCache<String, ImageBitmap>(48) {}
+    private val cache = object : LruCache<String, ImageBitmap>(64) {}
     private val bitmapCache = object : LruCache<String, Bitmap>(16) {}
     private val missingKeys = mutableSetOf<String>()
+    private val smbArtSemaphore = java.util.concurrent.Semaphore(2)
 
-    fun keyFor(track: TrackItem, highRes: Boolean): String =
-        (if (track.albumId > 0L) "alb:${track.albumId}" else "uri:${track.uri}") + if (highRes) ":hi" else ":lo"
+    fun keyFor(track: TrackItem, highRes: Boolean): String {
+        val base = when {
+            track.isSmb && !track.smbCoverPath.isNullOrBlank() -> "smbcov:${track.smbServerId}:${track.smbCoverPath}"
+            track.isSmb -> "smb:${track.smbServerId}:${track.smbPath}"
+            track.albumId > 0L -> "alb:${track.albumId}"
+            else -> "uri:${track.uri}"
+        }
+        return base + if (highRes) ":hi" else ":lo"
+    }
 
     fun peek(key: String): ImageBitmap? = synchronized(cache) { cache.get(key) }
 
@@ -95,6 +103,22 @@ object ArtworkCache {
     }
 
     private fun decodeBitmap(context: Context, track: TrackItem, targetPx: Int): Bitmap? {
+        // 0. SMB NAS track artwork (folder cover.jpg / embedded FLAC/ID3/MMR with disk cache)
+        if (track.isSmb) {
+            val cfg = AudioPlaybackEngine.getSmbServer(track.smbServerId) ?: return null
+            return try {
+                smbArtSemaphore.acquire()
+                try {
+                    val bytes = SmbClientManager.loadArtworkBytes(context, cfg, track)
+                    if (bytes != null && bytes.isNotEmpty()) decodeSampled(bytes, targetPx) else null
+                } finally {
+                    smbArtSemaphore.release()
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
         // 1a. Try embedded artwork via ParcelFileDescriptor (most reliable on Android SAF content:// URIs!)
         try {
             context.contentResolver.openFileDescriptor(track.uri, "r")?.use { pfd ->

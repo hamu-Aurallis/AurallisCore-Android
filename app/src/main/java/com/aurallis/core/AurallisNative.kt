@@ -88,8 +88,9 @@ object AurallisNative {
         stats4: DoubleArray
     ): Boolean
 
-    // Native WAV / AIFF / DSF / FLAC reader via POSIX fd
+    // Native WAV / AIFF / DSF / FLAC reader via POSIX fd OR random-access SMB stream callback
     external fun nativeFileOpen(fd: Int, extLower: String): Long
+    external fun nativeFileOpenStream(source: Any, totalSize: Long, extLower: String): Long
     external fun nativeFileGetInfo(fileHandle: Long): DoubleArray?
     external fun nativeFileReadFloat(fileHandle: Long, outInterleaved: FloatArray, maxFrames: Int): Int
     external fun nativeFileSeek(fileHandle: Long, seconds: Double)

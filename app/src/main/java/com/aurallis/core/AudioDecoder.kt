@@ -27,6 +27,7 @@ data class DecodedTrackInfo(
  */
 class UnifiedAudioDecoder(private val context: Context) {
     private var pfd: ParcelFileDescriptor? = null
+    private var smbSource: SmbBufferedSource? = null
     private var nativeFileHandle: Long = 0L
 
     private var extractor: MediaExtractor? = null
@@ -41,6 +42,66 @@ class UnifiedAudioDecoder(private val context: Context) {
 
     var info: DecodedTrackInfo = DecodedTrackInfo(44100, 2, 16, 0.0, "")
         private set
+
+    fun openTrack(track: TrackItem): DecodedTrackInfo {
+        if (track.isSmb) {
+            val cfg = AudioPlaybackEngine.getSmbServer(track.smbServerId)
+                ?: throw IllegalStateException("SMB サーバー設定が見つかりません")
+            return openSmb(cfg, track.smbPath!!, track.extension)
+        }
+        return open(track.uri, track.extension)
+    }
+
+    fun openSmb(config: SmbServerConfig, smbPath: String, extensionHint: String): DecodedTrackInfo {
+        close()
+        val ext = extensionHint.lowercase().trimStart('.')
+        val src = SmbBufferedSource(config, smbPath, enablePrefetch = true)
+        val totalSize = try {
+            src.open()
+        } catch (t: Throwable) {
+            try { src.close() } catch (_: Throwable) {}
+            throw IllegalStateException("SMB ファイルを開けませんでした: ${t.message ?: t.javaClass.simpleName}", t)
+        }
+        if (totalSize <= 0L) {
+            try { src.close() } catch (_: Throwable) {}
+            throw IllegalStateException("SMB ファイルが空です")
+        }
+        smbSource = src
+
+        // Try native C++ bit-exact FP64 reader first for FLAC, WAV, AIFF, DSF over 8 MB read-ahead RAM cache
+        if (ext in setOf("flac", "wav", "wave", "aif", "aiff", "aifc", "dsf") || ext.isEmpty()) {
+            val h = AurallisNative.nativeFileOpenStream(src, totalSize, ext)
+            if (h != 0L) {
+                val arr = AurallisNative.nativeFileGetInfo(h)
+                if (arr != null && arr.size >= 5) {
+                    nativeFileHandle = h
+                    val codecName = when (arr[4].toInt()) {
+                        1 -> "WAV PCM"
+                        2 -> "WAV Float"
+                        3 -> "AIFF"
+                        4 -> "DSF (Native DSD)"
+                        5 -> "FLAC (Native FP64)"
+                        else -> "Native"
+                    }
+                    info = DecodedTrackInfo(
+                        sampleRate = arr[0].toInt(),
+                        channels = arr[1].toInt(),
+                        bitsPerSample = arr[2].toInt(),
+                        durationSec = arr[3],
+                        codecLabel = codecName
+                    )
+                    return info
+                } else {
+                    AurallisNative.nativeFileClose(h)
+                }
+            }
+        }
+
+        // Fallback to Android MediaExtractor + MediaCodec via MediaDataSource (MP3, M4A/AAC/ALAC, OGG, OPUS)
+        val ex = MediaExtractor()
+        ex.setDataSource(src)
+        return openMediaExtractorTrack(ex)
+    }
 
     fun open(uri: Uri, extensionHint: String): DecodedTrackInfo {
         close()
@@ -81,6 +142,10 @@ class UnifiedAudioDecoder(private val context: Context) {
         // Fallback to Android MediaExtractor + MediaCodec (FLAC, MP3, M4A/AAC/ALAC, OGG, OPUS, etc.)
         val ex = MediaExtractor()
         ex.setDataSource(descriptor.fileDescriptor)
+        return openMediaExtractorTrack(ex)
+    }
+
+    private fun openMediaExtractorTrack(ex: MediaExtractor): DecodedTrackInfo {
         var trackIndex = -1
         var format: MediaFormat? = null
         for (i in 0 until ex.trackCount) {
@@ -298,6 +363,8 @@ class UnifiedAudioDecoder(private val context: Context) {
         codec = null
         try { extractor?.release() } catch (_: Throwable) {}
         extractor = null
+        try { smbSource?.close() } catch (_: Throwable) {}
+        smbSource = null
         try { pfd?.close() } catch (_: Throwable) {}
         pfd = null
         leftoverCount = 0

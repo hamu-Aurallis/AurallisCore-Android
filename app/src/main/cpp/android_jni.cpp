@@ -562,6 +562,14 @@ Java_com_aurallis_core_AurallisNative_nativeFileOpen(JNIEnv* env, jclass, jint f
     return reinterpret_cast<jlong>(reader.release());
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_aurallis_core_AurallisNative_nativeFileOpenStream(
+    JNIEnv* env, jclass, jobject source, jlong total_size, jstring jext) {
+    auto reader = std::make_unique<dsd::AndroidNativeFileReader>();
+    if (!reader->open_callback(env, source, static_cast<int64_t>(total_size), jstring_to_utf8(env, jext))) return 0;
+    return reinterpret_cast<jlong>(reader.release());
+}
+
 JNIEXPORT jdoubleArray JNICALL
 Java_com_aurallis_core_AurallisNative_nativeFileGetInfo(JNIEnv* env, jclass, jlong fhandle) {
     auto* r = reinterpret_cast<dsd::AndroidNativeFileReader*>(fhandle);
@@ -585,7 +593,7 @@ Java_com_aurallis_core_AurallisNative_nativeFileReadFloat(
     auto* r = reinterpret_cast<dsd::AndroidNativeFileReader*>(fhandle);
     if (!r || !r->is_open() || !jout || max_frames <= 0) return 0;
     std::vector<dsd::Frame> tmp;
-    const size_t got = r->read(tmp, static_cast<size_t>(max_frames));
+    const size_t got = r->read(tmp, static_cast<size_t>(max_frames), env);
     if (!got) return 0;
     jfloat* dst = env->GetFloatArrayElements(jout, nullptr);
     for (size_t i = 0; i < got; ++i) {
@@ -597,14 +605,18 @@ Java_com_aurallis_core_AurallisNative_nativeFileReadFloat(
 }
 
 JNIEXPORT void JNICALL
-Java_com_aurallis_core_AurallisNative_nativeFileSeek(JNIEnv*, jclass, jlong fhandle, jdouble seconds) {
+Java_com_aurallis_core_AurallisNative_nativeFileSeek(JNIEnv* env, jclass, jlong fhandle, jdouble seconds) {
     auto* r = reinterpret_cast<dsd::AndroidNativeFileReader*>(fhandle);
-    if (r && r->is_open()) r->seek(seconds);
+    if (r && r->is_open()) r->seek(seconds, env);
 }
 
 JNIEXPORT void JNICALL
-Java_com_aurallis_core_AurallisNative_nativeFileClose(JNIEnv*, jclass, jlong fhandle) {
-    delete reinterpret_cast<dsd::AndroidNativeFileReader*>(fhandle);
+Java_com_aurallis_core_AurallisNative_nativeFileClose(JNIEnv* env, jclass, jlong fhandle) {
+    auto* r = reinterpret_cast<dsd::AndroidNativeFileReader*>(fhandle);
+    if (r) {
+        r->close(env);
+        delete r;
+    }
 }
 
 // ---- Native NDK AAudio Output (bypasses Java AudioFormat 192 kHz cap when HAL supports 352.8/384 kHz) ----

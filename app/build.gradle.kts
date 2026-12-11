@@ -22,8 +22,8 @@ android {
         applicationId = "com.aurallis.core"
         minSdk = 28
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.9.0-beta"
+        versionCode = 22
+        versionName = "0.9.2-beta"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -77,6 +77,18 @@ android {
     buildFeatures {
         compose = true
     }
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+            )
+        }
+    }
     ndkVersion = "27.2.12479018"
 }
 
@@ -90,4 +102,9 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.media:media:1.7.0")
+    // LAN SMB2/SMB3 NAS library support (Apache 2.0 / MIT compatible with GPLv3)
+    implementation("com.hierynomus:smbj:0.13.0")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("org.slf4j:slf4j-api:2.0.16")
+    implementation("uk.uuid.slf4j:slf4j-android:2.0.16-0")
 }
