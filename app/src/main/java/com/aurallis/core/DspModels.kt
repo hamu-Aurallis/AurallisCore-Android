@@ -79,7 +79,8 @@ data class UserPlaylist(
     val id: String,
     val name: String,
     val trackKeys: List<String>,
-    val isFavorites: Boolean = false
+    val isFavorites: Boolean = false,
+    val linkedM3uUri: String? = null
 )
 
 data class UndoBannerState(

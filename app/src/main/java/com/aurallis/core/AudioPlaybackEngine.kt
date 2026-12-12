@@ -376,7 +376,16 @@ object AudioPlaybackEngine {
                             if (s.isNotBlank()) keys.add(s)
                         }
                     }
-                    result.add(UserPlaylist(id = id, name = if (isFav) "お気に入り" else name, trackKeys = keys, isFavorites = isFav))
+                    val linkedUri = obj.optString("m3uUri", "").ifBlank { null }
+                    result.add(
+                        UserPlaylist(
+                            id = id,
+                            name = if (isFav) "お気に入り" else name,
+                            trackKeys = keys,
+                            isFavorites = isFav,
+                            linkedM3uUri = linkedUri
+                        )
+                    )
                 }
             } catch (_: Throwable) {}
         }
@@ -395,6 +404,9 @@ object AudioPlaybackEngine {
                 obj.put("id", pl.id)
                 obj.put("name", pl.name)
                 obj.put("isFav", pl.isFavorites)
+                if (!pl.linkedM3uUri.isNullOrBlank()) {
+                    obj.put("m3uUri", pl.linkedM3uUri)
+                }
                 val keys = JSONArray()
                 for (k in pl.trackKeys) keys.put(k)
                 obj.put("keys", keys)
@@ -614,6 +626,165 @@ object AudioPlaybackEngine {
         val item = list.removeAt(idx)
         list.add(target, item)
         updatePlaylistsState(list)
+    }
+
+    data class M3uImportReport(
+        val success: Boolean,
+        val playlistId: String? = null,
+        val playlistName: String = "",
+        val matchedCount: Int = 0,
+        val totalEntries: Int = 0,
+        val unmatchedLocations: List<String> = emptyList(),
+        val errorMessage: String? = null
+    )
+
+    data class M3uExportReport(
+        val success: Boolean,
+        val playlistName: String = "",
+        val exportedCount: Int = 0,
+        val needsFilePicker: Boolean = false,
+        val errorMessage: String? = null
+    )
+
+    private fun takeSafPermissionBestEffort(context: Context, uri: Uri, write: Boolean) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
+        try {
+            context.contentResolver.takePersistableUriPermission(uri, flags)
+        } catch (_: Throwable) {
+            if (write) {
+                try {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    fun importM3uPlaylist(
+        context: Context,
+        uri: Uri,
+        targetPlaylistId: String? = null
+    ): M3uImportReport {
+        takeSafPermissionBestEffort(context, uri, write = true)
+        val rawBytes = try {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: return M3uImportReport(false, errorMessage = "M3U8 ファイルを開けませんでした")
+        } catch (t: Throwable) {
+            return M3uImportReport(false, errorMessage = "読込エラー: ${t.message ?: t.javaClass.simpleName}")
+        }
+
+        val text = M3uPlaylistCodec.decodeBytes(rawBytes)
+        val parsed = M3uPlaylistCodec.parse(text)
+        if (parsed.entries.isEmpty()) {
+            return M3uImportReport(false, errorMessage = "有効な曲エントリが見つかりませんでした")
+        }
+
+        val library = _uiState.value.tracks
+        val match = M3uPlaylistCodec.matchEntries(parsed.entries, library)
+        val fileName = queryDisplayName(context, uri)
+        val suggestedName = parsed.playlistTitle?.takeIf { it.isNotBlank() }
+            ?: M3uPlaylistCodec.stripM3uExtension(fileName)
+
+        val uriStr = uri.toString()
+        if (targetPlaylistId != null) {
+            val target = _uiState.value.playlists.firstOrNull { it.id == targetPlaylistId }
+                ?: return M3uImportReport(false, errorMessage = "対象プレイリストが見つかりません")
+            val newKeys = match.matchedTracks.map { it.stableKey }.distinct()
+            val next = _uiState.value.playlists.map { pl ->
+                if (pl.id != targetPlaylistId) pl
+                else {
+                    val add = newKeys.filter { it !in pl.trackKeys }
+                    val updatedKeys = if (pl.isFavorites) add + pl.trackKeys else pl.trackKeys + add
+                    pl.copy(
+                        trackKeys = updatedKeys,
+                        linkedM3uUri = pl.linkedM3uUri ?: uriStr
+                    )
+                }
+            }
+            updatePlaylistsState(next)
+            return M3uImportReport(
+                success = true,
+                playlistId = target.id,
+                playlistName = target.name,
+                matchedCount = match.matchedTracks.size,
+                totalEntries = match.totalEntries,
+                unmatchedLocations = match.unmatchedLocations
+            )
+        } else {
+            val id = "pl_" + UUID.randomUUID().toString().take(8)
+            val keys = match.matchedTracks.map { it.stableKey }.distinct()
+            val next = _uiState.value.playlists + UserPlaylist(
+                id = id,
+                name = suggestedName,
+                trackKeys = keys,
+                isFavorites = false,
+                linkedM3uUri = uriStr
+            )
+            updatePlaylistsState(next)
+            return M3uImportReport(
+                success = true,
+                playlistId = id,
+                playlistName = suggestedName,
+                matchedCount = match.matchedTracks.size,
+                totalEntries = match.totalEntries,
+                unmatchedLocations = match.unmatchedLocations
+            )
+        }
+    }
+
+    fun exportM3uPlaylist(context: Context, playlistId: String, targetUri: Uri): M3uExportReport {
+        val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId }
+            ?: return M3uExportReport(false, errorMessage = "プレイリストが見つかりません")
+        val tracks = _uiState.value.tracks
+        val resolved = pl.trackKeys.mapNotNull { key ->
+            val idx = resolveTrackIndex(key, tracks)
+            if (idx >= 0) tracks[idx] else null
+        }
+        val content = M3uPlaylistCodec.formatM3u8(pl.name, resolved)
+        try {
+            val out = try {
+                context.contentResolver.openOutputStream(targetUri, "wt")
+            } catch (_: Throwable) {
+                null
+            } ?: context.contentResolver.openOutputStream(targetUri, "w")
+                ?: return M3uExportReport(false, playlistName = pl.name, errorMessage = "書き込みストリームを開けませんでした")
+            out.use { stream ->
+                stream.write(content.toByteArray(Charsets.UTF_8))
+                stream.flush()
+            }
+        } catch (t: Throwable) {
+            return M3uExportReport(
+                success = false,
+                playlistName = pl.name,
+                errorMessage = "保存エラー: ${t.message ?: t.javaClass.simpleName}"
+            )
+        }
+
+        takeSafPermissionBestEffort(context, targetUri, write = true)
+        val uriStr = targetUri.toString()
+        updatePlaylistsState(_uiState.value.playlists.map {
+            if (it.id == playlistId) it.copy(linkedM3uUri = uriStr) else it
+        })
+        return M3uExportReport(
+            success = true,
+            playlistName = pl.name,
+            exportedCount = resolved.size
+        )
+    }
+
+    fun saveLinkedM3uPlaylist(context: Context, playlistId: String): M3uExportReport {
+        val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId }
+            ?: return M3uExportReport(false, errorMessage = "プレイリストが見つかりません")
+        val linked = pl.linkedM3uUri
+        if (linked.isNullOrBlank()) {
+            return M3uExportReport(false, playlistName = pl.name, needsFilePicker = true)
+        }
+        val res = exportM3uPlaylist(context, playlistId, Uri.parse(linked))
+        if (!res.success) {
+            // Linked URI may have been moved or revoked -> seamlessly ask user for a new destination
+            return M3uExportReport(false, playlistName = pl.name, needsFilePicker = true)
+        }
+        return res
     }
 
     fun toggleShuffle() {

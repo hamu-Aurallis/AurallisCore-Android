@@ -2,7 +2,7 @@
 
 **[日本語 (Japanese)](README.md)** | **English**
 
-[![Version](https://img.shields.io/badge/release-v1.0.0-d4b06c?style=flat-square)](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/tag/v1.0.0)
+[![Version](https://img.shields.io/badge/release-v1.0.1-d4b06c?style=flat-square)](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/tag/v1.0.1)
 [![Platform](https://img.shields.io/badge/platform-Android%209.0%2B%20arm64--v8a-1b2434?style=flat-square)](#system-requirements)
 [![License](https://img.shields.io/badge/license-GPLv3-34d399?style=flat-square)](LICENSE)
 [![Precision](https://img.shields.io/badge/DSP-64--bit%20FP64-7ab2f5?style=flat-square)](#key-features)
@@ -12,7 +12,7 @@
 
 **Aurallis Core for Android** brings the end-to-end 64-bit floating-point (`FP64`) upsampling, real-time DSD modulation, **Aurallis Organic Engine** analog output-stage modeling, and parametric EQ of the Windows [Aurallis Core](https://github.com/hamu-Aurallis/AurallisCore) engine to Android (`arm64-v8a` / Android 9.0+), paired with a custom C++20 UAC2 USB audio driver that completely bypasses the Android OS mixer and a full-featured local + SMB2/SMB3 NAS music player.
 
-> **Latest Stable Release**: **`v1.0.0`** ([Download APK from Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest))
+> **Latest Stable Release**: **`v1.0.1`** ([Download APK from Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest))
 
 ---
 
@@ -52,7 +52,7 @@
 - **Multi-Folder Local & Multi-NAS (SMB2 / SMB3) Library**:
   - LAN auto-discovery (mDNS + port scan), share browsing, arbitrary IP/hostname support, Android Keystore AES-256-GCM encrypted credentials, 8 MB RAM read-ahead cache (zero ROM consumption streaming), and NDJSON index caching for 10,000+ track libraries.
 - **5 Library Views & Adaptive Now Playing**:
-  - `Albums` (pinch-to-zoom **2–6 column grid**), `Artists`, `Tracks`, hierarchical `Folders`, and `Playlists` (persistent Favorites + custom playlists & reordering), plus responsive Now Playing (portrait, 1:1 foldables, and landscape 2-pane) and built-in GitHub Releases self-updater.
+  - `Albums` (pinch-to-zoom **2–6 column grid**), `Artists`, `Tracks`, hierarchical `Folders`, and `Playlists` (persistent Favorites, custom playlists & reordering, and **M3U8 / M3U import, export & in-place save**), plus responsive Now Playing (portrait, 1:1 foldables, and landscape 2-pane) and built-in GitHub Releases self-updater.
 
 ---
 
@@ -66,7 +66,7 @@
 
 ## Installation & Updates
 
-1. Download the latest `AurallisCore-Android-v1.0.0.apk` from **[Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest)** and install it on your Android device.
+1. Download the latest `AurallisCore-Android-v1.0.1.apk` from **[Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest)** and install it on your Android device.
 2. Future updates can be downloaded and installed directly from inside the app via **`≡` → `ABOUT & アップデート` → `GitHub からアップデートを確認`** while preserving all library sources, playlists, PEQ presets, and DSP settings.
 
 > **Hearing Safety Notice (Fixed-Output USB Dongle DACs)**

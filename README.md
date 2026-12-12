@@ -2,7 +2,7 @@
 
 **日本語** | **[English](README.en.md)**
 
-[![Version](https://img.shields.io/badge/release-v1.0.0-d4b06c?style=flat-square)](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/tag/v1.0.0)
+[![Version](https://img.shields.io/badge/release-v1.0.1-d4b06c?style=flat-square)](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/tag/v1.0.1)
 [![Platform](https://img.shields.io/badge/platform-Android%209.0%2B%20arm64--v8a-1b2434?style=flat-square)](#動作要件)
 [![License](https://img.shields.io/badge/license-GPLv3-34d399?style=flat-square)](LICENSE)
 [![Precision](https://img.shields.io/badge/DSP-64--bit%20FP64-7ab2f5?style=flat-square)](#主な機能)
@@ -12,7 +12,7 @@
 
 Windows 版 [Aurallis Core](https://github.com/hamu-Aurallis/AurallisCore) の 64-bit 浮動小数点（FP64）アップサンプリング・モジュレーション・出力段アナログモデリング **Aurallis Organic Engine**・高機能パラメトリック EQ を Android（`arm64-v8a` / Android 9.0+）へ移植し、Android OS ミキサーを完全バイパスする独自 UAC2 USB オーディオドライバと本格的な音楽プレーヤー（ローカル＋SMB2/SMB3 NAS 対応）を統合したアプリです。
 
-> **最新正式リリース**：**`v1.0.0`**（[Releases から APK をダウンロード](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest)）
+> **最新正式リリース**：**`v1.0.1`**（[Releases から APK をダウンロード](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest)）
 
 ---
 
@@ -54,7 +54,7 @@ Windows 版 [Aurallis Core](https://github.com/hamu-Aurallis/AurallisCore) の 6
 - **複数ローカルフォルダ ＆ 複数 NAS（SMB2 / SMB3）統合管理**：
   - LAN 自動検出（mDNS＋ポートスキャン）・共有フォルダ参照・任意 IP / ホスト名接続に対応。保存パスワードは Android Keystore（AES-256-GCM）で暗号化。
   - 8 MB RAM 先読みページキャッシュによるゼロ ROM 消費ストリーミングと、数万曲規模に対応する NDJSON インデックスキャッシュを搭載。
-- **5 ビュー構成**：`アルバム`（ピンチ操作＆設定で **2〜6 列可変グリッド**）／`アーティスト`／`曲`／`フォルダ`（ルート起点の階層ツリー）／`プレイリスト`（常駐「お気に入り」＋カスタムプレイリスト作成・並び替え・元に戻す機能）。
+- **5 ビュー構成**：`アルバム`（ピンチ操作＆設定で **2〜6 列可変グリッド**）／`アーティスト`／`曲`／`フォルダ`（ルート起点の階層ツリー）／`プレイリスト`（常駐「お気に入り」＋カスタムプレイリスト作成・並び替え・元に戻す機能・**M3U8 / M3U 読込／出力／上書き保存**）。
 - **Now Playing ＆ バックグラウンド再生**：
   - 縦長・折りたたみ（1:1）・横画面 2 ペインへ自動適応するフルスクリーン再生画面。ジャケットタップで DSP / 信号経路の詳細表示、下スワイプで戻る、上スワイプまたは `⌃` でボリューム／Organic／PEQ クイック設定シートを展開。
   - `MediaSessionCompat`＋通知シェード／ロック画面ジャケット＆再生操作、アプリ内 GitHub 単体アップデートに対応。
@@ -71,7 +71,7 @@ Windows 版 [Aurallis Core](https://github.com/hamu-Aurallis/AurallisCore) の 6
 
 ## インストール ＆ アップデート方法
 
-1. [Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest) から最新の `AurallisCore-Android-v1.0.0.apk` を Android 端末へダウンロードしてインストールしてください。
+1. [Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest) から最新の `AurallisCore-Android-v1.0.1.apk` を Android 端末へダウンロードしてインストールしてください。
 2. 既に旧バージョン（`v0.9.x-β` 等）をお使いの場合は、アプリ内 **左上 `≡` → `ABOUT ＆ アップデート` → `GitHub からアップデートを確認`** から直接ダウンロード・上書き更新できます（フォルダ・NAS 登録・お気に入り・プレイリスト・PEQ プリセット・各種 DSP 設定はそのまま引き継がれます）。
 
 > **ご注意（聴覚保護・固定出力 DAC について）**

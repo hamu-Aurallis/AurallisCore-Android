@@ -2,7 +2,10 @@ package com.aurallis.core
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -798,11 +801,89 @@ fun PlayerLibraryScreen(
     val currentFolderPath = libraryState.currentFolderPath
 
     // Modal dialog states for adding tracks/albums to playlists & creating/renaming playlists
+    val context = LocalContext.current
     var addToPlaylistTracks by remember { mutableStateOf<List<TrackItem>?>(null) }
     var addToPlaylistTitle by remember { mutableStateOf("") }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var renamePlaylistTarget by remember { mutableStateOf<UserPlaylist?>(null) }
     var deletePlaylistTarget by remember { mutableStateOf<UserPlaylist?>(null) }
+
+    // M3U8 import / export / save states & SAF launchers
+    var pendingM3uImportTargetId by remember { mutableStateOf<String?>(null) }
+    var pendingM3uExportPlaylistId by remember { mutableStateOf<String?>(null) }
+    var m3uImportReportDialog by remember { mutableStateOf<AudioPlaybackEngine.M3uImportReport?>(null) }
+    var m3uMessageDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val importM3uLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val targetId = pendingM3uImportTargetId
+        pendingM3uImportTargetId = null
+        if (uri != null) {
+            val report = AudioPlaybackEngine.importM3uPlaylist(context, uri, targetPlaylistId = targetId)
+            if (report.success) {
+                if (targetId == null && report.playlistId != null) {
+                    libraryState.selectedPlaylistId = report.playlistId
+                    libraryState.playlistEditing = false
+                }
+                if (report.unmatchedLocations.isNotEmpty() || report.matchedCount == 0) {
+                    m3uImportReportDialog = report
+                } else {
+                    Toast.makeText(
+                        context,
+                        "「${report.playlistName}」を読み込みました（${report.matchedCount} 曲）",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } else {
+                m3uMessageDialog = "M3U8 読込エラー" to (report.errorMessage ?: "読み込みに失敗しました")
+            }
+        }
+    }
+
+    val exportM3uLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/x-mpegurl")
+    ) { uri ->
+        val plId = pendingM3uExportPlaylistId
+        pendingM3uExportPlaylistId = null
+        if (uri != null && plId != null) {
+            val report = AudioPlaybackEngine.exportM3uPlaylist(context, plId, uri)
+            if (report.success) {
+                Toast.makeText(
+                    context,
+                    "「${report.playlistName}」を M3U8 に保存しました（${report.exportedCount} 曲）",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                m3uMessageDialog = "M3U8 保存エラー" to (report.errorMessage ?: "保存に失敗しました")
+            }
+        }
+    }
+
+    fun launchM3uImport(targetPlaylistId: String? = null) {
+        pendingM3uImportTargetId = targetPlaylistId
+        importM3uLauncher.launch(arrayOf("*/*"))
+    }
+
+    fun launchM3uExportAs(pl: UserPlaylist) {
+        pendingM3uExportPlaylistId = pl.id
+        exportM3uLauncher.launch(M3uPlaylistCodec.sanitizePlaylistFileName(pl.name))
+    }
+
+    fun savePlaylistM3u(pl: UserPlaylist) {
+        val res = AudioPlaybackEngine.saveLinkedM3uPlaylist(context, pl.id)
+        if (res.needsFilePicker) {
+            launchM3uExportAs(pl)
+        } else if (res.success) {
+            Toast.makeText(
+                context,
+                "「${res.playlistName}」を M3U8 に上書き保存しました（${res.exportedCount} 曲）",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            m3uMessageDialog = "M3U8 保存エラー" to (res.errorMessage ?: "保存に失敗しました")
+        }
+    }
 
     val inFolderSubdir = (activeView == LibraryView.FOLDERS && currentFolderPath.isNotEmpty())
     val canStepBack = selectedAlbum != null || selectedArtist != null || selectedPlaylist != null || inFolderSubdir
@@ -1109,6 +1190,9 @@ fun PlayerLibraryScreen(
                 favoriteKeys = uiState.favoriteKeys,
                 editing = libraryState.playlistEditing,
                 onToggleEditing = { libraryState.playlistEditing = !libraryState.playlistEditing },
+                onSaveM3u = { savePlaylistM3u(selectedPlaylist) },
+                onExportM3u = { launchM3uExportAs(selectedPlaylist) },
+                onImportM3uInto = { launchM3uImport(selectedPlaylist.id) },
                 onOpenAddToPlaylist = { list, title ->
                     addToPlaylistTracks = list
                     addToPlaylistTitle = title
@@ -1475,6 +1559,10 @@ fun PlayerLibraryScreen(
                             libraryState.playlistEditing = editMode
                         },
                         onCreatePlaylist = { showCreatePlaylistDialog = true },
+                        onImportM3uNew = { launchM3uImport(null) },
+                        onSaveM3u = { savePlaylistM3u(it) },
+                        onExportM3u = { launchM3uExportAs(it) },
+                        onImportM3uInto = { launchM3uImport(it.id) },
                         onRenamePlaylist = { renamePlaylistTarget = it },
                         onDeletePlaylist = { deletePlaylistTarget = it }
                     )
@@ -1547,6 +1635,72 @@ fun PlayerLibraryScreen(
             dismissButton = {
                 TextButton(onClick = { deletePlaylistTarget = null }) {
                     Text("キャンセル", color = AurallisColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    // M3U8 Import Summary Dialog (shown when some entries are not in the scanned library)
+    m3uImportReportDialog?.let { report ->
+        AlertDialog(
+            onDismissRequest = { m3uImportReportDialog = null },
+            containerColor = AurallisColors.BgCard,
+            title = {
+                Text(
+                    text = "M3U8 読込結果",
+                    color = AurallisColors.GoldBright,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "「${report.playlistName}」：${report.matchedCount} / ${report.totalEntries} 曲が一致しました。",
+                        color = AurallisColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (report.unmatchedLocations.isNotEmpty()) {
+                        Text(
+                            text = "ライブラリ未登録のためスキップされた曲（${report.unmatchedLocations.size} 件）：",
+                            color = AurallisColors.Amber,
+                            fontSize = 11.5.sp
+                        )
+                        val preview = report.unmatchedLocations.take(6).joinToString("\n") {
+                            "• " + it.replace('\\', '/').substringAfterLast('/')
+                        }
+                        val suffix = if (report.unmatchedLocations.size > 6) {
+                            "\n…他 ${report.unmatchedLocations.size - 6} 件"
+                        } else ""
+                        Text(
+                            text = preview + suffix,
+                            color = AurallisColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { m3uImportReportDialog = null }) {
+                    Text("OK", color = AurallisColors.GoldBright, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    // Generic M3U8 Error/Info Dialog
+    m3uMessageDialog?.let { (title, message) ->
+        AlertDialog(
+            onDismissRequest = { m3uMessageDialog = null },
+            containerColor = AurallisColors.BgCard,
+            title = { Text(title, color = AurallisColors.Amber, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = { Text(message, color = AurallisColors.TextSecondary, fontSize = 12.5.sp) },
+            confirmButton = {
+                TextButton(onClick = { m3uMessageDialog = null }) {
+                    Text("閉じる", color = AurallisColors.GoldBright)
                 }
             }
         )
@@ -1939,6 +2093,10 @@ private fun PlaylistListView(
     listState: LazyListState,
     onOpenPlaylist: (UserPlaylist, Boolean) -> Unit,
     onCreatePlaylist: () -> Unit,
+    onImportM3uNew: () -> Unit,
+    onSaveM3u: (UserPlaylist) -> Unit,
+    onExportM3u: (UserPlaylist) -> Unit,
+    onImportM3uInto: (UserPlaylist) -> Unit,
     onRenamePlaylist: (UserPlaylist) -> Unit,
     onDeletePlaylist: (UserPlaylist) -> Unit
 ) {
@@ -1955,15 +2113,36 @@ private fun PlaylistListView(
                 color = AurallisColors.TextMuted,
                 fontSize = 11.sp
             )
-            Button(
-                onClick = onCreatePlaylist,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = AurallisColors.Gold,
-                    contentColor = AurallisColors.BgChassis
-                ),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("＋ 新規作成", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AurallisColors.BgControl)
+                        .border(1.dp, AurallisColors.GoldDim, RoundedCornerShape(18.dp))
+                        .clickable { onImportM3uNew() }
+                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "M3U8 読込",
+                        color = AurallisColors.GoldBright,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp
+                    )
+                }
+                Button(
+                    onClick = onCreatePlaylist,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AurallisColors.Gold,
+                        contentColor = AurallisColors.BgChassis
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("＋ 新規作成", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
             }
         }
         HorizontalDivider(color = AurallisColors.BorderSubtle, thickness = 0.5.dp)
@@ -2021,8 +2200,13 @@ private fun PlaylistListView(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val m3uTag = if (!pl.linkedM3uUri.isNullOrBlank()) " • M3U8" else ""
                             Text(
-                                text = if (pl.isFavorites) "${pl.trackKeys.size} 曲 • 常駐（新着順／順序変更可）" else "${pl.trackKeys.size} 曲",
+                                text = if (pl.isFavorites) {
+                                    "${pl.trackKeys.size} 曲 • 常駐（新着順／順序変更可）$m3uTag"
+                                } else {
+                                    "${pl.trackKeys.size} 曲$m3uTag"
+                                },
                                 color = AurallisColors.TextMuted,
                                 fontSize = 11.sp
                             )
@@ -2047,6 +2231,29 @@ private fun PlaylistListView(
                                     onClick = {
                                         menuExpanded = false
                                         onOpenPlaylist(pl, true)
+                                    }
+                                )
+                                if (!pl.linkedM3uUri.isNullOrBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("M3U8 に上書き保存", color = AurallisColors.GoldBright, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onSaveM3u(pl)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("M3U8 を出力・保存...", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onExportM3u(pl)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("M3U8 から曲を追加読込...", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onImportM3uInto(pl)
                                     }
                                 )
                                 if (!pl.isFavorites) {
@@ -2101,6 +2308,9 @@ private fun PlaylistDetailView(
     favoriteKeys: Set<String>,
     editing: Boolean,
     onToggleEditing: () -> Unit,
+    onSaveM3u: () -> Unit,
+    onExportM3u: () -> Unit,
+    onImportM3uInto: () -> Unit,
     onOpenAddToPlaylist: (List<TrackItem>, String) -> Unit
 ) {
     val resolvedEntries = remember(playlist.trackKeys, tracks) {
@@ -2110,73 +2320,149 @@ private fun PlaylistDetailView(
         }
     }
     val playQueue = remember(resolvedEntries) { resolvedEntries.map { it.third } }
+    val hasLinkedM3u = !playlist.linkedM3uUri.isNullOrBlank()
 
     LazyColumn(
         contentPadding = PaddingValues(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         item {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(AurallisColors.BgCard)
                     .border(1.dp, if (playlist.isFavorites) AurallisColors.GoldDim else AurallisColors.BorderSubtle, RoundedCornerShape(12.dp))
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(AurallisColors.BgOled)
-                        .border(0.75.dp, AurallisColors.GoldDim, RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (playlist.isFavorites) {
-                        HeartIcon(filled = true, color = AurallisColors.GoldBright, modifier = Modifier.size(26.dp))
-                    } else {
-                        PlaylistIcon(color = AurallisColors.Gold, modifier = Modifier.size(26.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AurallisColors.BgOled)
+                            .border(0.75.dp, AurallisColors.GoldDim, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (playlist.isFavorites) {
+                            HeartIcon(filled = true, color = AurallisColors.GoldBright, modifier = Modifier.size(26.dp))
+                        } else {
+                            PlaylistIcon(color = AurallisColors.Gold, modifier = Modifier.size(26.dp))
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = playlist.name,
+                            color = AurallisColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (hasLinkedM3u) "${resolvedEntries.size} 曲 • M3U8 連携済" else "${resolvedEntries.size} 曲",
+                            color = AurallisColors.Gold,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onToggleEditing,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (editing) "完了" else "順序変更",
+                            color = if (editing) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Button(
+                        onClick = { playQueue.firstOrNull()?.let { AudioPlaybackEngine.playIndex(it, queueIndices = playQueue) } },
+                        enabled = playQueue.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = AurallisColors.Gold, contentColor = AurallisColors.BgChassis),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PlayIcon(color = AurallisColors.BgChassis, modifier = Modifier.size(12.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("再生", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
                     }
                 }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = playlist.name,
-                        color = AurallisColors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${resolvedEntries.size} 曲",
-                        color = AurallisColors.Gold,
-                        fontSize = 12.sp
-                    )
-                }
-                OutlinedButton(
-                    onClick = onToggleEditing,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = AurallisColors.BorderSubtle, thickness = 0.5.dp)
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // M3U8 Save / Export / Import action bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (editing) "完了" else "順序変更",
-                        color = if (editing) AurallisColors.GoldBright else AurallisColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Button(
-                    onClick = { playQueue.firstOrNull()?.let { AudioPlaybackEngine.playIndex(it, queueIndices = playQueue) } },
-                    enabled = playQueue.isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = AurallisColors.Gold, contentColor = AurallisColors.BgChassis),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        PlayIcon(color = AurallisColors.BgChassis, modifier = Modifier.size(12.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("再生", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    val saveBg = if (hasLinkedM3u) AurallisColors.GoldDarkBg else AurallisColors.BgControl
+                    val saveBorder = if (hasLinkedM3u) AurallisColors.Gold else AurallisColors.BorderControl
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(saveBg)
+                            .border(1.dp, saveBorder, RoundedCornerShape(7.dp))
+                            .clickable { onSaveM3u() }
+                            .padding(vertical = 7.dp, horizontal = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (hasLinkedM3u) "M3U8 上書き保存" else "M3U8 保存",
+                            color = AurallisColors.GoldBright,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(AurallisColors.BgControl)
+                            .border(1.dp, AurallisColors.BorderControl, RoundedCornerShape(7.dp))
+                            .clickable { onExportM3u() }
+                            .padding(vertical = 7.dp, horizontal = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "M3U8 出力",
+                            color = AurallisColors.TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(AurallisColors.BgControl)
+                            .border(1.dp, AurallisColors.BorderControl, RoundedCornerShape(7.dp))
+                            .clickable { onImportM3uInto() }
+                            .padding(vertical = 7.dp, horizontal = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "M3U8 追加読込",
+                            color = AurallisColors.TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
