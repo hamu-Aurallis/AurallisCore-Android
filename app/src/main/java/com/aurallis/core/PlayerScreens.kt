@@ -3005,6 +3005,7 @@ fun NowPlayingFullScreen(
 
                 // 2. Quick Organic Engine
                 val org = settings.organic
+                val quickLowRateBypass = settings.outputMode == OutputMode.PCM && settings.targetRateMode.mult in listOf(0, 2)
                 AurallisCard(
                     title = "Aurallis Organic Engine",
                     accent = AurallisColors.Amber,
@@ -3024,48 +3025,68 @@ fun NowPlayingFullScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Switch(
-                            checked = org.enabled,
-                            onCheckedChange = { AudioPlaybackEngine.updateOrganic(org.copy(enabled = it)) }
+                        OrganicStageVisual(
+                            topology = org.topology,
+                            lit = org.enabled,
+                            bypassed = quickLowRateBypass,
+                            intensity = ((org.drive + org.iron) / 200.0).coerceIn(0.0, 1.0),
+                            showBadge = false,
+                            onClick = { AudioPlaybackEngine.updateOrganic(org.copy(enabled = !org.enabled)) },
+                            modifier = Modifier.size(width = 36.dp, height = 56.dp)
                         )
-                        OrganicTopology.entries.forEach { topo ->
-                            val sel = org.topology == topo
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(if (sel && org.enabled) AurallisColors.AmberBg else AurallisColors.BgControl)
-                                    .border(
-                                        1.dp,
-                                        if (sel && org.enabled) AurallisColors.Amber else AurallisColors.BorderSubtle,
-                                        RoundedCornerShape(7.dp)
-                                    )
-                                    .clickable {
-                                        AudioPlaybackEngine.updateOrganic(
-                                            org.copy(
-                                                enabled = true,
-                                                topology = topo,
-                                                drive = topo.recDrive,
-                                                iron = topo.recIron,
-                                                harmonic = topo.recHarmonic
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Switch(
+                                    checked = org.enabled,
+                                    onCheckedChange = { AudioPlaybackEngine.updateOrganic(org.copy(enabled = it)) }
+                                )
+                                OrganicTopology.entries.forEach { topo ->
+                                    val sel = org.topology == topo
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(if (sel && org.enabled) AurallisColors.AmberBg else AurallisColors.BgControl)
+                                            .border(
+                                                1.dp,
+                                                if (sel && org.enabled) AurallisColors.Amber else AurallisColors.BorderSubtle,
+                                                RoundedCornerShape(7.dp)
                                             )
+                                            .clickable {
+                                                AudioPlaybackEngine.updateOrganic(
+                                                    org.copy(
+                                                        enabled = true,
+                                                        topology = topo,
+                                                        drive = topo.recDrive,
+                                                        iron = topo.recIron,
+                                                        harmonic = topo.recHarmonic
+                                                    )
+                                                )
+                                            }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = when (topo) {
+                                                OrganicTopology.WARM -> "SET"
+                                                OrganicTopology.RICH -> "POWER"
+                                                OrganicTopology.CLASS_A -> "純A級"
+                                            },
+                                            color = if (sel && org.enabled) AurallisColors.Amber else AurallisColors.TextSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
-                                    .padding(vertical = 7.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = when (topo) {
-                                        OrganicTopology.WARM -> "SET"
-                                        OrganicTopology.RICH -> "POWER"
-                                        OrganicTopology.CLASS_A -> "純A級"
-                                    },
-                                    color = if (sel && org.enabled) AurallisColors.Amber else AurallisColors.TextSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                }
                             }
                         }
                     }

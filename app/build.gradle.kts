@@ -22,8 +22,8 @@ android {
         applicationId = "com.aurallis.core"
         minSdk = 28
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.9.2-beta"
+        versionCode = 24
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -93,6 +93,10 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("com.vaadin.external.google:android-json:0.0.20131108.vaadin1")
+    testImplementation("org.mockito:mockito-core:4.11.0")
+
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")

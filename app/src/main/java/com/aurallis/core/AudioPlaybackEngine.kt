@@ -316,27 +316,11 @@ object AudioPlaybackEngine {
         val raw = prefs.getString(PREF_PRE_DSP_JSON, null) ?: return PreDspSettings()
         return try {
             val o = JSONObject(raw)
-            val defaults = PreDspSettings.defaultPeqBands()
-            val bandsArr = o.optJSONArray("bands")
-            val bands = if (bandsArr != null && bandsArr.length() == defaults.size) {
-                List(defaults.size) { i ->
-                    val b = bandsArr.optJSONObject(i)
-                    val d = defaults[i]
-                    if (b == null) d else PeqBandState(
-                        enabled = b.optBoolean("en", d.enabled),
-                        type = b.optInt("ty", d.type).coerceIn(0, 4),
-                        freqHz = b.optDouble("hz", d.freqHz).coerceIn(10.0, 24000.0),
-                        gainDb = b.optDouble("db", d.gainDb).coerceIn(-24.0, 24.0),
-                        q = b.optDouble("q", d.q).coerceIn(0.1, 20.0)
-                    )
-                }
-            } else {
-                defaults
-            }
+            val curve = PeqCurve.fromJson(o)
             PreDspSettings(
                 peqEnabled = o.optBoolean("peqEnabled", false),
-                peqPreampDb = o.optDouble("peqPreampDb", 0.0).coerceIn(-24.0, 12.0),
-                bands = bands,
+                peqPreampDb = curve.preampDb,
+                bands = curve.bands,
                 crossfeedMode = o.optInt("crossfeedMode", 1).coerceIn(0, 1),
                 crossfeedLevel = o.optInt("crossfeedLevel", 0).coerceIn(0, 10),
                 loudnessEnabled = o.optBoolean("loudnessEnabled", false),
@@ -355,9 +339,8 @@ object AudioPlaybackEngine {
     private fun savePreDsp(p: PreDspSettings) {
         val ctx = appContext ?: return
         try {
-            val o = JSONObject()
+            val o = PeqCurve(p.peqPreampDb, p.bands).toJson()
             o.put("peqEnabled", p.peqEnabled)
-            o.put("peqPreampDb", p.peqPreampDb)
             o.put("crossfeedMode", p.crossfeedMode)
             o.put("crossfeedLevel", p.crossfeedLevel)
             o.put("loudnessEnabled", p.loudnessEnabled)
@@ -367,17 +350,6 @@ object AudioPlaybackEngine {
             o.put("nosSincComp", p.nosSincComp)
             o.put("balanceDb", p.balanceDb)
             o.put("invertPolarity", p.invertPolarity)
-            val bands = JSONArray()
-            for (b in p.bands) {
-                val bo = JSONObject()
-                bo.put("en", b.enabled)
-                bo.put("ty", b.type)
-                bo.put("hz", b.freqHz)
-                bo.put("db", b.gainDb)
-                bo.put("q", b.q)
-                bands.put(bo)
-            }
-            o.put("bands", bands)
             ctx.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE).edit()
                 .putString(PREF_PRE_DSP_JSON, o.toString())
                 .apply()

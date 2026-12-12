@@ -572,105 +572,11 @@ private fun HomeControlTab(
                 )
             }
 
-            // 3. AURALLIS ORGANIC ENGINE DECK
-            val org = settings.organic
-            AurallisCard(title = "Aurallis Organic Engine（64-bit 出力段アナログモデリング）", accent = AurallisColors.Amber) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = org.enabled,
-                            onCheckedChange = { AudioPlaybackEngine.updateOrganic(org.copy(enabled = it)) }
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (org.enabled) "ACTIVE" else "BYPASS",
-                            color = if (org.enabled) AurallisColors.Amber else AurallisColors.TextMuted,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = if (org.enabled && org.voicing) "質感 ON" else "フラット",
-                            color = if (org.enabled) AurallisColors.TextPrimary else AurallisColors.TextMuted,
-                            fontSize = 12.sp
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Switch(
-                            checked = org.enabled && org.voicing,
-                            enabled = org.enabled,
-                            onCheckedChange = { AudioPlaybackEngine.updateOrganic(org.copy(voicing = it)) }
-                        )
-                    }
-                }
-
-                if (settings.outputMode == OutputMode.PCM && settings.targetRateMode.mult in listOf(0, 2)) {
-                    Text(
-                        text = "※ PCM 176.4 kHz 未満は自動バイパス（4x 以上または DSD 推奨）",
-                        color = AurallisColors.Amber.copy(alpha = 0.85f),
-                        fontSize = 11.sp
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OrganicTopology.entries.forEach { topo ->
-                        val selected = org.topology == topo
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) AurallisColors.AmberBg else AurallisColors.BgControl)
-                                .border(1.dp, if (selected) AurallisColors.Amber else AurallisColors.BorderSubtle, RoundedCornerShape(8.dp))
-                                .clickable {
-                                    AudioPlaybackEngine.updateOrganic(
-                                        org.copy(
-                                            topology = topo,
-                                            drive = topo.recDrive,
-                                            iron = topo.recIron,
-                                            harmonic = topo.recHarmonic
-                                        )
-                                    )
-                                }
-                                .padding(vertical = 9.dp, horizontal = 4.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = when (topo) {
-                                    OrganicTopology.WARM -> "SET 真空管"
-                                    OrganicTopology.RICH -> "POWER 管"
-                                    OrganicTopology.CLASS_A -> "純A級"
-                                },
-                                color = if (selected) AurallisColors.Amber else AurallisColors.TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-                Text(text = org.topology.desc, color = AurallisColors.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-
-                val driveLabel = if (org.topology == OrganicTopology.CLASS_A) "BIAS" else "TUBE DRIVE"
-                val ironLabel = if (org.topology == OrganicTopology.CLASS_A) "BODY" else "IRON CORE"
-
-                GoldSlider(driveLabel, org.drive, 0.0..100.0, "%.0f") {
-                    AudioPlaybackEngine.updateOrganic(org.copy(drive = it))
-                }
-                GoldSlider(ironLabel, org.iron, 0.0..100.0, "%.0f") {
-                    AudioPlaybackEngine.updateOrganic(org.copy(iron = it))
-                }
-                GoldSlider("H2 ↔ H3 質感", org.harmonic, 0.0..100.0, "%.0f") {
-                    AudioPlaybackEngine.updateOrganic(org.copy(harmonic = it))
-                }
-            }
+            // 3. AURALLIS ORGANIC ENGINE DECK (PC-grade OLED Deck + Tube/Class-A Visual Showcase)
+            AurallisOrganicEngineDeck(
+                settings = settings,
+                onUpdateOrganic = { AudioPlaybackEngine.updateOrganic(it) }
+            )
 
             // 4. SOUND CONTROL (Output Mode, Rate, Filter, Modulator)
             AurallisCard(title = "サウンドコントロール（出力・フィルター・モジュレーター）") {
@@ -745,7 +651,6 @@ private fun PeqDspControlTab(
 ) {
     val pre = settings.preDsp
     var selectedBand by remember { mutableIntStateOf(0) }
-    var showDetailSettings by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -813,9 +718,7 @@ private fun PeqDspControlTab(
                     PeqBandsControlCard(
                         pre = pre,
                         selectedBand = selectedBand,
-                        showDetailSettings = showDetailSettings,
                         onSelectBand = { selectedBand = it },
-                        onToggleDetailSettings = { showDetailSettings = !showDetailSettings },
                         onUpdatePreDsp = { AudioPlaybackEngine.updatePreDsp(it) }
                     )
 

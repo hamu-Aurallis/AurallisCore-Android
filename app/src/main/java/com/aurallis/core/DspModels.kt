@@ -125,10 +125,58 @@ enum class TargetRateMode(val mult: Int, val label: String) {
     X16(16, "16x (705.6 / 768 kHz) [USB UAC2]")
 }
 
-enum class OrganicTopology(val id: String, val label: String, val desc: String, val recDrive: Double, val recIron: Double, val recHarmonic: Double) {
-    WARM("aura-tube-warm", "SET 真空管 (Warm)", "直熱三極管風・豊かなH2の艶と温かみ", 45.0, 40.0, 45.0),
-    RICH("aura-tube-rich", "POWER 真空管 (Rich)", "A級パワー管＋大型鉄芯トランス風・立体感と太さ", 50.0, 55.0, 55.0),
-    CLASS_A("aura-classa-pure", "純A級半導体 (Pure)", "ディスクリート純A級・超低IMDと高透明感", 50.0, 35.0, 45.0)
+enum class OrganicTopology(
+    val id: String,
+    val label: String,
+    val pcTitle: String,
+    val shortBadge: String,
+    val desc: String,
+    val recDrive: Double,
+    val recIron: Double,
+    val recHarmonic: Double,
+    val sweetDrive: IntRange,
+    val sweetIron: IntRange,
+    val sweetHarmonic: IntRange
+) {
+    WARM(
+        id = "aura-tube-warm",
+        label = "SET 真空管 (Warm)",
+        pcTitle = "aura-tube-warm（艶・温かみ）",
+        shortBadge = "SET",
+        desc = "直熱三極管風・豊かなH2の艶と温かみ",
+        recDrive = 45.0,
+        recIron = 40.0,
+        recHarmonic = 45.0,
+        sweetDrive = 30..65,
+        sweetIron = 25..60,
+        sweetHarmonic = 35..55
+    ),
+    RICH(
+        id = "aura-tube-rich",
+        label = "POWER 真空管 (Rich)",
+        pcTitle = "aura-tube-rich（太さ・立体感）",
+        shortBadge = "POWER",
+        desc = "A級パワー管＋大型鉄芯トランス風・立体感と太さ",
+        recDrive = 50.0,
+        recIron = 55.0,
+        recHarmonic = 55.0,
+        sweetDrive = 35..70,
+        sweetIron = 35..75,
+        sweetHarmonic = 45..65
+    ),
+    CLASS_A(
+        id = "aura-classa-pure",
+        label = "純A級半導体 (Pure)",
+        pcTitle = "aura-classa-pure（純A級・高透明）",
+        shortBadge = "CLASS A",
+        desc = "ディスクリート純A級・超低IMDと高透明感",
+        recDrive = 50.0,
+        recIron = 35.0,
+        recHarmonic = 45.0,
+        sweetDrive = 35..70,
+        sweetIron = 20..55,
+        sweetHarmonic = 35..55
+    )
 }
 
 data class OrganicSettings(

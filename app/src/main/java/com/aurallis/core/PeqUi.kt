@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -541,7 +542,7 @@ fun StepSquareButton(
 /**
  * Full PC-equivalent 12-band FP64 Parametric EQ card:
  * - Always shows dB gain values + sliders (0.5 dB step) + -/+ 0.5 dB stepper buttons
- * - Collapsible "EQ 詳細設定" panel for LS / PK / HS filter type, dynamic-order Hz adjustment
+ * - Per-band detail controls for LS / PK / HS filter type, dynamic-order Hz adjustment
  *   (default-freq order - 2, e.g. 4000 Hz -> 10 Hz step, 12 kHz -> 100 Hz step), and Q factor
  * - Auto Preamp & Flat reset buttons
  */
@@ -549,72 +550,14 @@ fun StepSquareButton(
 fun PeqBandsControlCard(
     pre: PreDspSettings,
     selectedBand: Int,
-    showDetailSettings: Boolean,
     onSelectBand: (Int) -> Unit,
-    onToggleDetailSettings: () -> Unit,
     onUpdatePreDsp: (PreDspSettings) -> Unit
 ) {
     val defaultBands = remember { PreDspSettings.defaultPeqBands() }
 
     AurallisCard(title = "12バンド FP64 パラメトリック EQ") {
-        // Header Controls: Enable Switch + Detail Settings + Auto Preamp + Flat
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(
-                    checked = pre.peqEnabled,
-                    onCheckedChange = { onUpdatePreDsp(pre.copy(peqEnabled = it)) }
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (pre.peqEnabled) "ACTIVE" else "BYPASS",
-                    color = if (pre.peqEnabled) AurallisColors.GoldBright else AurallisColors.TextMuted,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                // EQ Detail Settings toggle button
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (showDetailSettings) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
-                        .border(
-                            1.dp,
-                            if (showDetailSettings) AurallisColors.Gold else AurallisColors.BorderControl,
-                            RoundedCornerShape(7.dp)
-                        )
-                        .clickable { onToggleDetailSettings() }
-                        .padding(horizontal = 9.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = if (showDetailSettings) "EQ 詳細設定 ▲" else "EQ 詳細設定 ▼",
-                        color = if (showDetailSettings) AurallisColors.GoldBright else AurallisColors.TextPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                // Flat reset button
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(AurallisColors.BgControl)
-                        .border(1.dp, AurallisColors.BorderControl, RoundedCornerShape(7.dp))
-                        .clickable {
-                            onUpdatePreDsp(pre.copy(peqPreampDb = 0.0, bands = PreDspSettings.defaultPeqBands()))
-                        }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Text("フラット", color = AurallisColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
+        PeqPresetControls(pre, onUpdatePreDsp)
+        Spacer(modifier = Modifier.height(10.dp))
 
         // Preamp Row (0.5 dB step slider + -/+ buttons + Auto Preamp button)
         Column(
@@ -686,6 +629,7 @@ fun PeqBandsControlCard(
         // 12 Parametric EQ Bands
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             pre.bands.forEachIndexed { idx, band ->
+                var expanded by rememberSaveable { mutableStateOf(false) }
                 val defaultBand = defaultBands.getOrNull(idx) ?: band
                 val freqStep = PeqMath.freqStepForDefault(defaultBand.freqHz)
                 val freqRange = PeqMath.freqRangeForDefault(defaultBand.freqHz, band.freqHz)
@@ -755,16 +699,7 @@ fun PeqBandsControlCard(
                                 fontWeight = FontWeight.SemiBold,
                                 fontFamily = FontFamily.Monospace
                             )
-                            if (showDetailSettings) {
-                                Text(
-                                    text = String.format("Q %.1f", band.q),
-                                    color = AurallisColors.TextMuted,
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
                         }
-
                         Text(
                             text = String.format("%+.1f dB", band.gainDb),
                             color = when {
@@ -776,6 +711,14 @@ fun PeqBandsControlCard(
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
                         )
+                        PeqButton(
+                            label = if (expanded) "詳細 ▲" else "詳細 ▼",
+                            highlighted = expanded,
+                            modifier = Modifier.heightIn(min = 32.dp)
+                        ) {
+                            expanded = !expanded
+                            onSelectBand(idx)
+                        }
                     }
 
                     // Always-visible dB gain control row (- 0.5 dB / Slider / + 0.5 dB)
@@ -807,7 +750,7 @@ fun PeqBandsControlCard(
                     }
 
                     // Expandable EQ Detail Settings (LS / PK / HS + Hz adjustment + Q factor)
-                    AnimatedVisibility(visible = showDetailSettings) {
+                    AnimatedVisibility(visible = expanded) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
