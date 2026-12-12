@@ -1,5 +1,13 @@
 # Aurallis Core for Android
 
+**日本語** | **[English](README.en.md)**
+
+[![Version](https://img.shields.io/badge/release-v1.0.0-d4b06c?style=flat-square)](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/tag/v1.0.0)
+[![Platform](https://img.shields.io/badge/platform-Android%209.0%2B%20arm64--v8a-1b2434?style=flat-square)](#動作要件)
+[![License](https://img.shields.io/badge/license-GPLv3-34d399?style=flat-square)](LICENSE)
+[![Precision](https://img.shields.io/badge/DSP-64--bit%20FP64-7ab2f5?style=flat-square)](#主な機能)
+[![BOOTHで支援](https://img.shields.io/badge/support-BOOTH-fc4d50?style=flat-square)](https://hamu-aurallis.booth.pm/)
+
 **64-Bit FP64 ARM64 NEON オーディオ DSP エンジン ＆ 独自 UAC2 USB オーディオドライバ内蔵音楽プレーヤー（GNU GPLv3）**
 
 Windows 版 [Aurallis Core](https://github.com/hamu-Aurallis/AurallisCore) の 64-bit 浮動小数点（FP64）アップサンプリング・モジュレーション・出力段アナログモデリング **Aurallis Organic Engine**・高機能パラメトリック EQ を Android（`arm64-v8a` / Android 9.0+）へ移植し、Android OS ミキサーを完全バイパスする独自 UAC2 USB オーディオドライバと本格的な音楽プレーヤー（ローカル＋SMB2/SMB3 NAS 対応）を統合したアプリです。
@@ -53,6 +61,14 @@ Windows 版 [Aurallis Core](https://github.com/hamu-Aurallis/AurallisCore) の 6
 
 ---
 
+## 動作要件
+
+- **OS**：Android 9.0（API 28）以降
+- **アーキテクチャ**：64-bit ARM（`arm64-v8a`）
+- **出力機器**：USB-C 外部 DAC（UAC2 / UAC1）、Android DAP 内蔵 DAC（DTA 対応機）、Bluetooth / 本体出力
+
+---
+
 ## インストール ＆ アップデート方法
 
 1. [Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest) から最新の `AurallisCore-Android-v1.0.0.apk` を Android 端末へダウンロードしてインストールしてください。
@@ -64,8 +80,20 @@ Windows 版 [Aurallis Core](https://github.com/hamu-Aurallis/AurallisCore) の 6
 
 ---
 
-## 開発者支援・関連リンク
+## 開発者支援（BOOTH）
 
-- **BOOTH（開発者支援）**：https://hamu-aurallis.booth.pm/
+**Aurallis Core for Android** は GNU GPLv3 の下で全フィルター・全モジュレーター・Aurallis Organic Engine・独自 UAC2 ドライバ・SMB NAS 機能を完全無料・オープンソースとして公開しています。
+
+もし日々のリスニングで気に入っていただけた場合、**BOOTH** からの任意のご支援は今後の新機能開発・実機 DAC 互換性検証・品質向上の大きな励みになります。
+
+- **BOOTH（開発者支援ページ）**：https://hamu-aurallis.booth.pm/
+
+アプリ内の **左上 `≡` → `ABOUT ＆ アップデート`** からもいつでも開くことができます。
+
+---
+
+## 関連リンク ＆ ライセンス
+
 - **Windows 版 Aurallis Core**：https://github.com/hamu-Aurallis/AurallisCore
 - **ライセンス**：GNU General Public License v3.0（[LICENSE](LICENSE)）
+- **DSD** is a registered trademark of Sony Group Corporation.
