@@ -76,28 +76,42 @@ class PlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         AudioPlaybackEngine.init(this)
+        val initialSt = AudioPlaybackEngine.uiState.value
+        val initialTrack = resolveActiveTrackForNotification(initialSt)
+        val initialArt = resolveTrackArtwork(initialTrack)
+        // Always satisfy Android's startForegroundService() contract IMMEDIATELY before any stopSelf(),
+        // preventing ForegroundServiceDidNotStartInTimeException if playback fails right after launch!
+        try {
+            startForeground(NOTIF_ID, buildNotification(initialSt, initialTrack, initialArt))
+        } catch (_: Throwable) {}
+
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> AudioPlaybackEngine.togglePlayPause()
             ACTION_NEXT -> AudioPlaybackEngine.nextTrack()
             ACTION_PREV -> AudioPlaybackEngine.prevTrack()
             ACTION_STOP -> {
                 AudioPlaybackEngine.stop()
+                mediaSession?.isActive = false
+                if (wakeLock?.isHeld == true) wakeLock?.release()
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
         }
 
         val st = AudioPlaybackEngine.uiState.value
-        val track = st.tracks.getOrNull(st.currentIndex)
-        val artBmp = resolveTrackArtwork(track)
+        val activeTrack = resolveActiveTrackForNotification(st)
+        val artBmp = resolveTrackArtwork(activeTrack)
 
-        updateMediaSession(st, artBmp)
-        if (st.isPlaying) {
+        updateMediaSession(st, activeTrack, artBmp)
+        if (st.isPlaying || st.upnpEnabled) {
             if (wakeLock?.isHeld == false) {
                 try { wakeLock?.acquire(4 * 60 * 60 * 1000L) } catch (_: Throwable) {}
             }
-            mediaSession?.isActive = true
-            startForeground(NOTIF_ID, buildNotification(st, artBmp))
+            mediaSession?.isActive = st.isPlaying
+            try {
+                startForeground(NOTIF_ID, buildNotification(st, activeTrack, artBmp))
+            } catch (_: Throwable) {}
         } else {
             mediaSession?.isActive = false
             if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -105,6 +119,19 @@ class PlaybackService : Service() {
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    private fun resolveActiveTrackForNotification(st: PlaybackUiState): TrackItem? {
+        if (st.upnpEnabled) {
+            val u = st.upnpTrack ?: return null
+            return TrackItem(
+                uri = android.net.Uri.parse(u.artUrl ?: u.streamUrl),
+                title = u.title,
+                artist = u.artist,
+                album = u.album
+            )
+        }
+        return st.tracks.getOrNull(st.currentIndex)
     }
 
     private fun resolveTrackArtwork(track: TrackItem?): Bitmap? {
@@ -134,12 +161,12 @@ class PlaybackService : Service() {
                 lastArtBitmap = bmp
                 mainHandler.post {
                     val cur = AudioPlaybackEngine.uiState.value
-                    val curTrack = cur.tracks.getOrNull(cur.currentIndex)
-                    if (cur.isPlaying && curTrack?.uri?.toString() == uriKey) {
-                        updateMediaSession(cur, bmp)
+                    val curTrack = resolveActiveTrackForNotification(cur)
+                    if ((cur.isPlaying || cur.upnpEnabled) && curTrack?.uri?.toString() == uriKey) {
+                        updateMediaSession(cur, curTrack, bmp)
                         try {
                             val nm = getSystemService(NotificationManager::class.java)
-                            nm.notify(NOTIF_ID, buildNotification(cur, bmp))
+                            nm.notify(NOTIF_ID, buildNotification(cur, curTrack, bmp))
                         } catch (_: Throwable) {}
                     }
                 }
@@ -148,9 +175,8 @@ class PlaybackService : Service() {
         return null
     }
 
-    private fun updateMediaSession(st: PlaybackUiState, artBmp: Bitmap?) {
+    private fun updateMediaSession(st: PlaybackUiState, track: TrackItem?, artBmp: Bitmap?) {
         val session = mediaSession ?: return
-        val track = st.tracks.getOrNull(st.currentIndex)
         val stateCode = when {
             !st.isPlaying -> PlaybackStateCompat.STATE_STOPPED
             st.isPaused -> PlaybackStateCompat.STATE_PAUSED
@@ -185,8 +211,7 @@ class PlaybackService : Service() {
         }
     }
 
-    private fun buildNotification(st: PlaybackUiState, artBmp: Bitmap?): Notification {
-        val track = st.tracks.getOrNull(st.currentIndex)
+    private fun buildNotification(st: PlaybackUiState, track: TrackItem?, artBmp: Bitmap?): Notification {
         val openIntent = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java),
@@ -208,15 +233,23 @@ class PlaybackService : Service() {
             .setShowActionsInCompactView(0, 1, 2)
         mediaSession?.sessionToken?.let { mediaStyle.setMediaSession(it) }
 
+        val notifTitle = when {
+            track != null -> track.title
+            st.upnpEnabled -> "UPnP レンダラー待機中"
+            else -> "Aurallis Core"
+        }
+        val notifText = when {
+            track != null -> listOfNotNull(
+                track.artist.takeIf { it.isNotBlank() },
+                st.compactOutputInfo.takeIf { it.isNotBlank() } ?: st.outputInfo.takeIf { it != "-" }
+            ).joinToString(" • ").ifBlank { st.inputInfo }
+            st.upnpEnabled -> "${UpnpAvRenderer.FRIENDLY_NAME} • ${st.upnpEndpoint}"
+            else -> st.inputInfo
+        }
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(track?.title ?: "Aurallis Core")
-            .setContentText(
-                listOfNotNull(
-                    track?.artist?.takeIf { it.isNotBlank() },
-                    st.compactOutputInfo.takeIf { it.isNotBlank() } ?: st.outputInfo.takeIf { it != "-" }
-                ).joinToString(" • ").ifBlank { st.inputInfo }
-            )
+            .setContentTitle(notifTitle)
+            .setContentText(notifText)
             .setSubText(track?.album?.takeIf { it.isNotBlank() })
             .setContentIntent(openIntent)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)

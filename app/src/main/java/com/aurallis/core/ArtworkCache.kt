@@ -7,8 +7,10 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.util.LruCache
 import android.util.Size
+import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
@@ -43,11 +45,20 @@ object ArtworkCache {
     private val bitmapCache = object : LruCache<String, Bitmap>(16) {}
     private val missingKeys = mutableSetOf<String>()
     private val smbArtSemaphore = java.util.concurrent.Semaphore(2)
+    private val safFolderCoverCache = ConcurrentHashMap<String, String>()
+    private val imageExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
+    private val coverPriority = listOf(
+        "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
+        "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
+        "front.jpg", "front.jpeg", "front.png", "jacket.jpg", "jacket.png",
+        "album.jpg", "album.png", "artwork.jpg", "artwork.png"
+    )
 
     fun keyFor(track: TrackItem, highRes: Boolean): String {
         val base = when {
             track.isSmb && !track.smbCoverPath.isNullOrBlank() -> "smbcov:${track.smbServerId}:${track.smbCoverPath}"
             track.isSmb -> "smb:${track.smbServerId}:${track.smbPath}"
+            !track.localCoverUri.isNullOrBlank() -> "lcov:${track.uri}:${track.localCoverUri}"
             track.albumId > 0L -> "alb:${track.albumId}"
             else -> "uri:${track.uri}"
         }
@@ -103,7 +114,32 @@ object ArtworkCache {
     }
 
     private fun decodeBitmap(context: Context, track: TrackItem, targetPx: Int): Bitmap? {
-        // 0. SMB NAS track artwork (folder cover.jpg / embedded FLAC/ID3/MMR with disk cache)
+        // 0a. HTTP / HTTPS remote artwork (UPnP albumArtURI)
+        val uriStr = track.uri.toString()
+        if (uriStr.startsWith("http://", ignoreCase = true) || uriStr.startsWith("https://", ignoreCase = true)) {
+            return try {
+                val conn = (java.net.URL(uriStr).openConnection() as java.net.HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 5000
+                    readTimeout = 6000
+                    requestMethod = "GET"
+                }
+                try {
+                    if (conn.responseCode in 200..299) {
+                        val bytes = conn.inputStream.use { it.readBytes() }
+                        if (bytes.isNotEmpty() && bytes.size <= 8 * 1024 * 1024) {
+                            decodeSampled(bytes, targetPx)
+                        } else null
+                    } else null
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        // 0b. SMB NAS track artwork (folder cover.jpg / embedded FLAC/ID3/MMR with disk cache)
         if (track.isSmb) {
             val cfg = AudioPlaybackEngine.getSmbServer(track.smbServerId) ?: return null
             return try {
@@ -149,6 +185,13 @@ object ArtworkCache {
             }
         } catch (_: Throwable) {}
 
+        // 1c. Folder image artwork in the same local folder (explicit scanned URI or live SAF sibling lookup)
+        val folderCoverStr = track.localCoverUri?.takeIf { it.isNotBlank() }
+            ?: resolveSiblingSafImageUri(context, track.uri)
+        if (!folderCoverStr.isNullOrBlank()) {
+            decodeImageUri(context, Uri.parse(folderCoverStr), targetPx)?.let { return it }
+        }
+
         // 2. Try MediaStore content thumbnail (Android 10+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
@@ -167,6 +210,79 @@ object ArtworkCache {
             } catch (_: Throwable) {}
         }
         return null
+    }
+
+    private fun decodeImageUri(context: Context, imageUri: Uri, targetPx: Int): Bitmap? {
+        return try {
+            context.contentResolver.openInputStream(imageUri)?.use { stream ->
+                val bytes = stream.readBytes()
+                if (bytes.size in 32..(12 * 1024 * 1024)) decodeSampled(bytes, targetPx) else null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Resolves an image file in the same SAF folder as [trackUri] (works immediately even for
+     * libraries cached before folder-cover scanning was added; cached once per parent folder).
+     */
+    private fun resolveSiblingSafImageUri(context: Context, trackUri: Uri): String? {
+        return try {
+            if (!DocumentsContract.isTreeUri(trackUri)) return null
+            val docId = DocumentsContract.getDocumentId(trackUri) ?: return null
+            val parentDocId = when {
+                docId.contains('/') -> docId.substringBeforeLast('/')
+                else -> DocumentsContract.getTreeDocumentId(trackUri)
+            } ?: return null
+            val cacheKey = "${trackUri.authority}:$parentDocId"
+            safFolderCoverCache[cacheKey]?.let { cached ->
+                return cached.takeIf { it.isNotBlank() }
+            }
+
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(trackUri, parentDocId)
+            val proj = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            )
+            var bestDocId: String? = null
+            var bestRank = Int.MAX_VALUE
+            context.contentResolver.query(childrenUri, proj, null, null, null)?.use { c ->
+                val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                while (c.moveToNext()) {
+                    val childId = if (idIdx >= 0) c.getString(idIdx) else null
+                    val name = if (nameIdx >= 0) c.getString(nameIdx) else null
+                    val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
+                    if (childId.isNullOrBlank() || name.isNullOrBlank()) continue
+                    if (name.startsWith("._") || name.startsWith(".")) continue
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    val lower = name.lowercase()
+                    val ext = lower.substringAfterLast('.', "")
+                    val isImg = ext in imageExts || (mime?.startsWith("image/", ignoreCase = true) == true)
+                    if (!isImg) continue
+                    val exactRank = coverPriority.indexOf(lower)
+                    val rank = when {
+                        exactRank >= 0 -> exactRank
+                        lower.contains("cover") || lower.contains("folder") || lower.contains("front") || lower.contains("jacket") || lower.contains("album") -> 100
+                        else -> 200
+                    }
+                    if (rank < bestRank) {
+                        bestRank = rank
+                        bestDocId = childId
+                    }
+                }
+            }
+            val resolved = bestDocId?.let {
+                DocumentsContract.buildDocumentUriUsingTree(trackUri, it).toString()
+            } ?: ""
+            safFolderCoverCache[cacheKey] = resolved
+            resolved.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun decodeSampled(bytes: ByteArray, reqPx: Int): Bitmap? {
@@ -189,7 +305,7 @@ fun TrackArtwork(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val key = remember(track?.uri, track?.albumId, highRes) {
+    val key = remember(track?.uri, track?.albumId, track?.localCoverUri, track?.smbCoverPath, highRes) {
         if (track != null) ArtworkCache.keyFor(track, highRes) else ""
     }
     var bitmap by remember(key) { mutableStateOf(if (key.isNotEmpty()) ArtworkCache.peek(key) else null) }

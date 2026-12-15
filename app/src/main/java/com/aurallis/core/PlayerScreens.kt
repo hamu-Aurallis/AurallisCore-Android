@@ -1,6 +1,9 @@
 package com.aurallis.core
 
+import android.content.Context
 import android.content.Intent
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -38,9 +41,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -56,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 enum class LibraryView(val label: String) {
@@ -551,7 +565,22 @@ fun SettingsDrawerContent(
                 }
             }
 
-            // USB & Protection Settings
+            // USB & Protection Settings (Phase 1 VID:PID Safety Volume + Phase 2 Quirks & Manual Overrides)
+            var showUsbOverride by remember { mutableStateOf(false) }
+            val saveDiagLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("text/plain")
+            ) { uri ->
+                val rep = uiState.audioDiagReport
+                if (uri != null && !rep.isNullOrBlank()) {
+                    val ok = DiagnosticLogger.writeToUri(context, uri, rep)
+                    Toast.makeText(
+                        context,
+                        if (ok) "診断ログを保存しました" else "診断ログの保存に失敗しました",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+
             AurallisCard(title = "USB DAC ＆ 保護設定") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -560,11 +589,24 @@ fun SettingsDrawerContent(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("独自 UAC2 USB ドライバ", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                        val dacLine = when {
+                            uiState.usbDacName != null && uiState.usbDacVidPid != null ->
+                                "${uiState.usbDacName} (${uiState.usbDacVidPid.uppercase()})"
+                            uiState.usbDacName != null -> uiState.usbDacName
+                            else -> "USB DAC 未接続"
+                        }
                         Text(
-                            text = uiState.usbDacName ?: "USB DAC 未接続",
+                            text = dacLine,
                             color = if (uiState.usbPermissionGranted) AurallisColors.Emerald else AurallisColors.TextMuted,
                             fontSize = 11.sp
                         )
+                        uiState.usbDacQuirkName?.let { qName ->
+                            Text(
+                                text = "Quirk: $qName",
+                                color = AurallisColors.IceBlue,
+                                fontSize = 10.sp
+                            )
+                        }
                     }
                     Switch(
                         checked = settings.useDirectUsbDriver,
@@ -587,6 +629,60 @@ fun SettingsDrawerContent(
                     }
                 }
                 HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 8.dp))
+
+                // Phase 1: First-time DAC Safety Volume (-40 dB default, toggleable!)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("初回接続 DAC 安全音量", color = AurallisColors.TextPrimary, fontSize = 12.5.sp)
+                        Text(
+                            text = "未登録 DAC 接続時に自動で ${settings.firstConnectSafetyVolumeDb.roundToInt()} dB へ減衰",
+                            color = AurallisColors.TextMuted,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
+                    Switch(
+                        checked = settings.firstConnectSafetyVolumeEnabled,
+                        onCheckedChange = { en ->
+                            AudioPlaybackEngine.updateFirstConnectSafetyVolume(en)
+                        }
+                    )
+                }
+                if (settings.firstConnectSafetyVolumeEnabled) {
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        listOf(-40.0, -35.0, -30.0).forEach { presetDb ->
+                            val sel = abs(settings.firstConnectSafetyVolumeDb - presetDb) < 0.5
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (sel) AurallisColors.AmberBg else AurallisColors.BgControl)
+                                    .border(1.dp, if (sel) AurallisColors.Amber else AurallisColors.BorderSubtle, RoundedCornerShape(6.dp))
+                                    .clickable { AudioPlaybackEngine.updateFirstConnectSafetyVolume(true, presetDb) }
+                                    .padding(vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${presetDb.toInt()} dB",
+                                    color = if (sel) AurallisColors.Amber else AurallisColors.TextSecondary,
+                                    fontSize = 10.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -600,9 +696,226 @@ fun SettingsDrawerContent(
                         }
                     )
                 }
+
+                // Per-DAC PEQ binding & Experimental USB Override (when a USB DAC is attached)
+                if (uiState.usbDacVidPid != null) {
+                    HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (uiState.usbDacHasAssignedPeq) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                                .border(1.dp, if (uiState.usbDacHasAssignedPeq) AurallisColors.Gold else AurallisColors.BorderControl, RoundedCornerShape(7.dp))
+                                .clickable { AudioPlaybackEngine.assignCurrentPeqToConnectedDac() }
+                                .padding(vertical = 6.dp, horizontal = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (uiState.usbDacHasAssignedPeq) "PEQ 紐付済（更新）" else "現在 PEQ を DAC に記憶",
+                                color = if (uiState.usbDacHasAssignedPeq) AurallisColors.GoldBright else AurallisColors.TextPrimary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (uiState.usbDacHasAssignedPeq) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(AurallisColors.BgControl)
+                                    .border(1.dp, AurallisColors.BorderControl, RoundedCornerShape(7.dp))
+                                    .clickable { AudioPlaybackEngine.clearAssignedPeqForConnectedDac() }
+                                    .padding(vertical = 6.dp, horizontal = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("解除", color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (showUsbOverride || !settings.usbOverride.isDefault) AurallisColors.BgOled else AurallisColors.BgControl)
+                            .border(
+                                1.dp,
+                                if (!settings.usbOverride.isDefault) AurallisColors.Amber else AurallisColors.BorderControl,
+                                RoundedCornerShape(7.dp)
+                            )
+                            .clickable { showUsbOverride = !showUsbOverride }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("実験的 USB オーバーライド（上級者用）", color = AurallisColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(settings.usbOverride.summaryText(), color = AurallisColors.TextMuted, fontSize = 10.sp)
+                            }
+                            Text(if (showUsbOverride) "▲" else "▼", color = AurallisColors.Gold, fontSize = 10.sp)
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showUsbOverride) {
+                        val ovr = settings.usbOverride
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("AltSetting 手動指定", color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf(0, 1, 2, 3, 4, 5).forEach { alt ->
+                                    val sel = ovr.altSetting == alt
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(if (sel) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                                            .border(1.dp, if (sel) AurallisColors.Gold else AurallisColors.BorderSubtle, RoundedCornerShape(5.dp))
+                                            .clickable { AudioPlaybackEngine.updateUsbOverride(ovr.copy(altSetting = alt)) }
+                                            .padding(vertical = 5.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (alt == 0) "自動" else "$alt",
+                                            color = if (sel) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text("Native DSD パッキング方式", color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                DsdPackingMode.entries.forEach { pack ->
+                                    val sel = ovr.dsdPacking == pack
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(if (sel) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                                            .border(1.dp, if (sel) AurallisColors.Gold else AurallisColors.BorderSubtle, RoundedCornerShape(5.dp))
+                                            .clickable { AudioPlaybackEngine.updateUsbOverride(ovr.copy(dsdPacking = pack)) }
+                                            .padding(vertical = 5.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = when (pack) {
+                                                DsdPackingMode.AUTO -> "自動"
+                                                DsdPackingMode.DSD_U32_BE -> "U32_BE"
+                                                DsdPackingMode.DSD_U32_LE -> "U32_LE"
+                                                DsdPackingMode.DSD_U16_LE -> "U16_LE"
+                                            },
+                                            color = if (sel) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                                            fontSize = 9.5.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text("DoP アライメント (32-bit コンテナ)", color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                DopAlignmentMode.entries.forEach { align ->
+                                    val sel = ovr.dopAlignment == align
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(if (sel) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                                            .border(1.dp, if (sel) AurallisColors.Gold else AurallisColors.BorderSubtle, RoundedCornerShape(5.dp))
+                                            .clickable { AudioPlaybackEngine.updateUsbOverride(ovr.copy(dopAlignment = align)) }
+                                            .padding(vertical = 5.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = align.label,
+                                            color = if (sel) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                                            fontSize = 9.5.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text("最大サンプルレート制限", color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf(0 to "自動", 192000 to "192k", 384000 to "384k", 768000 to "768k").forEach { (hz, lbl) ->
+                                    val sel = ovr.maxSampleRateHz == hz
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(if (sel) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                                            .border(1.dp, if (sel) AurallisColors.Gold else AurallisColors.BorderSubtle, RoundedCornerShape(5.dp))
+                                            .clickable { AudioPlaybackEngine.updateUsbOverride(ovr.copy(maxSampleRateHz = hz)) }
+                                            .padding(vertical = 5.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = lbl,
+                                            color = if (sel) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!ovr.isDefault) {
+                                OutlinedButton(
+                                    onClick = { AudioPlaybackEngine.updateUsbOverride(UsbManualOverride()) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(vertical = 4.dp)
+                                ) {
+                                    Text("オーバーライドを自動にリセット", color = AurallisColors.TextSecondary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-            // Diagnostics
+            // Phase 3: UPnP AV Renderer (Qobuz / TIDAL via BubbleUPnP / mconnect)
+            AurallisCard(title = "UPnP AV レンダラー（外部連携）", accent = AurallisColors.IceBlue) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("UPnP レンダラーを起動", color = AurallisColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = if (uiState.upnpEnabled) {
+                                "稼働中: ${UpnpAvRenderer.FRIENDLY_NAME}\n${uiState.upnpEndpoint}"
+                            } else {
+                                "BubbleUPnP / mconnect 等から Qobuz・TIDAL 音源を直接再生（起動中はプレーヤーと排他）"
+                            },
+                            color = if (uiState.upnpEnabled) AurallisColors.IceBlue else AurallisColors.TextMuted,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
+                    Switch(
+                        checked = uiState.upnpEnabled,
+                        onCheckedChange = { AudioPlaybackEngine.setUpnpRendererEnabled(it) }
+                    )
+                }
+            }
+
+            // Diagnostics (Fixed USB probe + Tester Log File Export & Share!)
             AurallisCard(title = "診断 ＆ ベンチマーク") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -617,7 +930,7 @@ fun SettingsDrawerContent(
                         onClick = { AudioPlaybackEngine.runAudioDiagnostics() },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
-                    ) { Text("出力診断", fontSize = 11.sp, color = AurallisColors.IceBlue) }
+                    ) { Text("出力＆DAC診断", fontSize = 11.sp, color = AurallisColors.IceBlue) }
                 }
                 uiState.selfTestReport?.let { rep ->
                     Spacer(modifier = Modifier.height(6.dp))
@@ -625,10 +938,47 @@ fun SettingsDrawerContent(
                 }
                 uiState.audioDiagReport?.let { diag ->
                     Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = { clipboard.setText(AnnotatedString(diag)) },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text("診断結果をコピー", fontSize = 11.sp, color = AurallisColors.Amber) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { saveDiagLauncher.launch(DiagnosticLogger.suggestedFileName()) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) { Text("ログ保存", fontSize = 10.5.sp, color = AurallisColors.GoldBright) }
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    val file = DiagnosticLogger.writeToCacheFile(context, diag)
+                                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        file
+                                    )
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, file.name)
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "診断ログを共有"))
+                                } catch (t: Throwable) {
+                                    Toast.makeText(context, "共有エラー: ${t.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) { Text("共有", fontSize = 10.5.sp, color = AurallisColors.IceBlue) }
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(diag))
+                                Toast.makeText(context, "診断ログをコピーしました", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) { Text("コピー", fontSize = 10.5.sp, color = AurallisColors.Amber) }
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(diag, color = AurallisColors.TextSecondary, fontSize = 9.sp, lineHeight = 13.sp, fontFamily = FontFamily.Monospace)
                 }
@@ -783,6 +1133,7 @@ fun PlayerLibraryScreen(
     settings: DspSettings,
     libraryState: PlayerLibraryState,
     onOpenDrawer: () -> Unit,
+    onOpenSettings: (SettingsPage) -> Unit,
     onScanLibrary: () -> Unit,
     onPickFolder: () -> Unit,
     onOpenSmb: () -> Unit
@@ -1018,9 +1369,9 @@ fun PlayerLibraryScreen(
                     text = if (uiState.isScanning) {
                         uiState.scanStatusMessage ?: "ライブラリをスキャン中..."
                     } else if (uiState.usbDacName != null && uiState.usbPermissionGranted) {
-                        "${uiState.tracks.size} 曲 • ${uiState.usbDacName} [UAC2]"
+                        "${activeView.label} • ${uiState.tracks.size} 曲 • ${uiState.usbDacName}"
                     } else {
-                        "${uiState.tracks.size} 曲 • ${uiState.savedFolderLabel ?: "端末ライブラリ"}"
+                        "${activeView.label} • ${uiState.tracks.size} 曲"
                     },
                     color = AurallisColors.Gold,
                     fontSize = 11.sp,
@@ -1030,23 +1381,79 @@ fun PlayerLibraryScreen(
             }
 
             if (selectedAlbum == null && selectedArtist == null && selectedPlaylist == null) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (showSearch) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
-                        .border(
-                            1.dp,
-                            if (showSearch) AurallisColors.Gold else AurallisColors.BorderSubtle,
-                            RoundedCornerShape(10.dp)
-                        )
-                        .clickable {
-                            libraryState.showSearch = !libraryState.showSearch
-                            if (!libraryState.showSearch) libraryState.searchQuery = ""
-                        },
-                    contentAlignment = Alignment.Center
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("⌕", color = AurallisColors.GoldBright, fontSize = 18.sp)
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (showSearch) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                            .border(
+                                1.dp,
+                                if (showSearch) AurallisColors.Gold else AurallisColors.BorderSubtle,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                libraryState.showSearch = !libraryState.showSearch
+                                if (!libraryState.showSearch) libraryState.searchQuery = ""
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("⌕", color = AurallisColors.GoldBright, fontSize = 18.sp)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AurallisColors.BgControl)
+                            .border(1.dp, AurallisColors.BorderSubtle, RoundedCornerShape(10.dp))
+                            .clickable { onOpenSettings(SettingsPage.ROOT) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        SettingsGearIcon(color = AurallisColors.TextSecondary, modifier = Modifier.size(19.dp))
+                    }
+                }
+            }
+        }
+
+        // PC-style Amber Mutual Exclusion Banner while UPnP AV Renderer is active
+        if (uiState.upnpEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(AurallisColors.AmberBg)
+                    .border(0.75.dp, AurallisColors.AmberBorder)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "UPnP レンダラー稼働中（内蔵プレーヤー排他）",
+                        color = AurallisColors.Amber,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = uiState.upnpTrack?.let { "再生中: ${it.title}" }
+                            ?: "内蔵プレーヤーを使うには UPnP を停止してください",
+                        color = AurallisColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Button(
+                    onClick = { AudioPlaybackEngine.setUpnpRendererEnabled(false) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AurallisColors.Amber,
+                        contentColor = AurallisColors.BgChassis
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("UPnP 停止", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1072,44 +1479,8 @@ fun PlayerLibraryScreen(
             )
         }
 
-        // View switcher tabs (Albums / Artists / Songs / Folders / Playlists)
-        if (selectedAlbum == null && selectedArtist == null && selectedPlaylist == null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(AurallisColors.BgHeader)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                LibraryView.entries.forEach { v ->
-                    val selected = activeView == v
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) AurallisColors.GoldDarkBg else AurallisColors.BgCard)
-                            .border(
-                                1.dp,
-                                if (selected) AurallisColors.Gold else AurallisColors.BorderSubtle,
-                                RoundedCornerShape(8.dp)
-                            )
-                            .clickable { libraryState.activeView = v }
-                            .padding(vertical = 8.dp, horizontal = 2.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = v.label,
-                            color = if (selected) AurallisColors.GoldBright else AurallisColors.TextSecondary,
-                            fontSize = 10.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(color = AurallisColors.BorderSubtle, thickness = 1.dp)
-        }
+        // Top library tabs removed (view selection lives cleanly inside the left ≡ menu)
+        HorizontalDivider(color = AurallisColors.BorderSubtle, thickness = 1.dp)
 
         // Content area
         if (uiState.tracks.isEmpty() && activeView != LibraryView.PLAYLISTS) {
@@ -2812,7 +3183,18 @@ fun MiniPlayerBar(
     uiState: PlaybackUiState,
     onExpand: () -> Unit
 ) {
-    val track = uiState.tracks.getOrNull(uiState.currentIndex) ?: return
+    val track = if (uiState.upnpEnabled) {
+        uiState.upnpTrack?.let { u ->
+            TrackItem(
+                uri = Uri.parse(u.artUrl ?: u.streamUrl),
+                title = u.title,
+                artist = u.artist.ifBlank { "UPnP Stream" },
+                album = u.album
+            )
+        } ?: return
+    } else {
+        uiState.tracks.getOrNull(uiState.currentIndex) ?: return
+    }
     val progress = if (uiState.durationSec > 0.0) {
         (uiState.positionSec / uiState.durationSec).toFloat().coerceIn(0f, 1f)
     } else 0f
@@ -2919,7 +3301,24 @@ fun NowPlayingFullScreen(
     var showRta by remember { mutableStateOf(false) }
     var showSignalDetail by remember { mutableStateOf(false) }
     var showControlsSheet by remember { mutableStateOf(false) }
+    var showQuickEq by remember { mutableStateOf(false) }
+    var showPresets by remember { mutableStateOf(false) }
+    var addToPlaylistTarget by remember { mutableStateOf<TrackItem?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
+    val context = LocalContext.current
+    val peqStore = remember(context) {
+        PeqPresetStore(context.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE))
+    }
+    var presetSlots by remember(peqStore) { mutableStateOf(peqStore.load()) }
+    val pre = settings.preDsp
+    val currentCurve = remember(pre.peqPreampDb, pre.bands) { PeqCurve(pre.peqPreampDb, pre.bands) }
+    val activeQuick = remember(pre.peqEnabled, currentCurve) {
+        if (pre.peqEnabled) quickPresets.firstOrNull { it.curve == currentCurve } else null
+    }
+    val activeMyPreset = remember(pre.peqEnabled, currentCurve, presetSlots) {
+        if (pre.peqEnabled) presetSlots.firstOrNull { it?.curve == currentCurve } else null
+    }
 
     BackHandler {
         when {
@@ -2929,7 +3328,18 @@ fun NowPlayingFullScreen(
         }
     }
 
-    val track = uiState.tracks.getOrNull(uiState.currentIndex)
+    val track = if (uiState.upnpEnabled) {
+        uiState.upnpTrack?.let { u ->
+            TrackItem(
+                uri = Uri.parse(u.artUrl ?: u.streamUrl),
+                title = u.title,
+                artist = u.artist.ifBlank { "UPnP Stream" },
+                album = u.album
+            )
+        }
+    } else {
+        uiState.tracks.getOrNull(uiState.currentIndex)
+    }
 
     Box(
         modifier = Modifier
@@ -3039,7 +3449,7 @@ fun NowPlayingFullScreen(
                         if (uiState.rtSpeed > 0.01) {
                             val sp = String.format("%.2fx", uiState.rtSpeed)
                             Text(
-                                text = if (uiState.bitPerfectActive) "Bit-Perfect • $sp" else "FP64 • $sp",
+                                text = if (uiState.bitPerfectActive) "USB 直接 • $sp" else "標準出力 • $sp",
                                 color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.TextMuted,
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace
@@ -3049,18 +3459,19 @@ fun NowPlayingFullScreen(
 
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .size(38.dp)
+                            .clip(CircleShape)
                             .background(if (showRta) AurallisColors.GoldDarkBg else AurallisColors.BgCard.copy(alpha = 0.85f))
-                            .border(1.dp, if (showRta) AurallisColors.Gold else AurallisColors.BorderSubtle, RoundedCornerShape(10.dp))
-                            .clickable { showRta = !showRta }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .border(1.dp, if (showRta) AurallisColors.Gold else AurallisColors.BorderSubtle, CircleShape)
+                            .clickable {
+                                showRta = !showRta
+                                if (showRta) showSignalDetail = false
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "RTA",
+                        WaveformIcon(
                             color = if (showRta) AurallisColors.GoldBright else AurallisColors.TextSecondary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
@@ -3086,8 +3497,17 @@ fun NowPlayingFullScreen(
                                 track = track,
                                 uiState = uiState,
                                 settings = settings,
+                                telemetry = telemetry,
+                                showRta = showRta,
                                 showSignalDetail = showSignalDetail,
+                                activeQuickName = activeQuick?.name,
+                                activeMyPresetName = activeMyPreset?.name,
                                 onToggleDetail = { showSignalDetail = !showSignalDetail },
+                                onOpenQuickEq = { showQuickEq = true },
+                                onOpenMyPresets = {
+                                    presetSlots = peqStore.load()
+                                    showPresets = true
+                                },
                                 artSize = artSize,
                                 detailWidth = if (showSignalDetail && artSize < 260.dp) minOf(maxWidth, 380.dp) else artSize,
                                 detailHeight = if (showSignalDetail && artSize < 260.dp) maxHeight else artSize
@@ -3101,14 +3521,15 @@ fun NowPlayingFullScreen(
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            if (showRta) {
-                                AurallisSpectrumOled(telemetry = telemetry, barHeight = 42.dp)
-                                Spacer(modifier = Modifier.height(8.dp))
-                            }
                             NowPlayingControlsBlock(
                                 track = track,
                                 uiState = uiState,
-                                compact = true
+                                compact = true,
+                                onAddToPlaylist = {
+                                    if (track != null && !uiState.upnpEnabled) {
+                                        addToPlaylistTarget = track
+                                    }
+                                }
                             )
                         }
                     }
@@ -3131,22 +3552,21 @@ fun NowPlayingFullScreen(
                             track = track,
                             uiState = uiState,
                             settings = settings,
+                            telemetry = telemetry,
+                            showRta = showRta,
                             showSignalDetail = showSignalDetail,
+                            activeQuickName = activeQuick?.name,
+                            activeMyPresetName = activeMyPreset?.name,
                             onToggleDetail = { showSignalDetail = !showSignalDetail },
+                            onOpenQuickEq = { showQuickEq = true },
+                            onOpenMyPresets = {
+                                presetSlots = peqStore.load()
+                                showPresets = true
+                            },
                             artSize = artSize,
                             detailWidth = detailW,
                             detailHeight = detailH
                         )
-                    }
-
-                    if (showRta) {
-                        Box(modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp)) {
-                            AurallisSpectrumOled(
-                                telemetry = telemetry,
-                                barHeight = if (isCompactHeight) 44.dp else 58.dp
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(if (isCompactHeight) 8.dp else 14.dp))
                     }
 
                     // Bottom controls block — guaranteed visible & comfortably tappable on every aspect ratio!
@@ -3159,27 +3579,39 @@ fun NowPlayingFullScreen(
                         NowPlayingControlsBlock(
                             track = track,
                             uiState = uiState,
-                            compact = isCompactHeight
+                            compact = isCompactHeight,
+                            onAddToPlaylist = {
+                                if (track != null && !uiState.upnpEnabled) {
+                                    addToPlaylistTarget = track
+                                }
+                            }
                         )
                     }
                     Spacer(modifier = Modifier.height(if (isCompactHeight) 10.dp else 18.dp))
                 }
 
                 // Bottom Upward Chevron Button (Tap or Swipe Up -> Volume / Organic / PEQ Sheet)
-                Box(
+                Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
                         .background(AurallisColors.BgCard.copy(alpha = 0.78f))
                         .border(1.dp, AurallisColors.BorderSubtle, RoundedCornerShape(20.dp))
                         .clickable { showControlsSheet = true }
-                        .padding(horizontal = 24.dp, vertical = if (isCompactHeight) 6.dp else 8.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(horizontal = 18.dp, vertical = if (isCompactHeight) 6.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ChevronIcon(
                         up = true,
                         color = AurallisColors.GoldBright,
-                        strokeWidthDp = 2.4.dp,
-                        modifier = Modifier.size(20.dp)
+                        strokeWidthDp = 2.2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "音量・音質",
+                        color = AurallisColors.TextSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -3228,9 +3660,9 @@ fun NowPlayingFullScreen(
                     ChevronIcon(up = false, color = AurallisColors.Gold, modifier = Modifier.size(22.dp))
                 }
 
-                // 1. FP64 Digital Volume
+                // 1. Digital Volume
                 AurallisCard(
-                    title = "FP64 高精度デジタルボリューム",
+                    title = "音量",
                     trailing = {
                         Text(
                             text = "上限 ${String.format("%.1f", settings.maxVolumeDb)} dB",
@@ -3391,7 +3823,7 @@ fun NowPlayingFullScreen(
                             modifier = Modifier.clickable {
                                 showControlsSheet = false
                                 onDismiss()
-                                onJumpToTab(2)
+                                onJumpToTab(0)
                             }
                         )
                     }
@@ -3424,6 +3856,61 @@ fun NowPlayingFullScreen(
                 }
             }
         }
+
+        // Now Playing Quick EQ Dialog (includes Flat (OFF))
+        if (showQuickEq) {
+            QuickEqDialog(
+                peqEnabled = pre.peqEnabled,
+                activePreset = activeQuick,
+                onDismiss = { showQuickEq = false },
+                onSelect = { preset ->
+                    AudioPlaybackEngine.updatePreDsp(preset.curve.applyTo(pre))
+                    showQuickEq = false
+                },
+                onFlatOff = {
+                    AudioPlaybackEngine.updatePreDsp(
+                        pre.copy(peqEnabled = false, peqPreampDb = 0.0, bands = PreDspSettings.defaultPeqBands())
+                    )
+                    showQuickEq = false
+                }
+            )
+        }
+
+        // Now Playing My Presets Dialog
+        if (showPresets) {
+            PresetDialog(
+                slots = presetSlots,
+                current = currentCurve,
+                onDismiss = { showPresets = false },
+                onRecall = { curve ->
+                    AudioPlaybackEngine.updatePreDsp(curve.applyTo(pre))
+                    showPresets = false
+                },
+                onChange = { index, preset ->
+                    peqStore.save(index, preset)
+                    presetSlots = presetSlots.toMutableList().also { it[index] = preset }
+                }
+            )
+        }
+
+        // Now Playing Add-to-Playlist Dialog
+        addToPlaylistTarget?.let { target ->
+            AddToPlaylistDialog(
+                title = target.title,
+                playlists = uiState.playlists,
+                onDismiss = { addToPlaylistTarget = null },
+                onSelectPlaylist = { pl ->
+                    AudioPlaybackEngine.addTracksToPlaylist(pl.id, listOf(target))
+                    Toast.makeText(context, "「${pl.name}」に追加しました", Toast.LENGTH_SHORT).show()
+                    addToPlaylistTarget = null
+                },
+                onCreateAndAdd = { newName ->
+                    AudioPlaybackEngine.createPlaylist(newName, listOf(target))
+                    Toast.makeText(context, "「$newName」を作成して追加しました", Toast.LENGTH_SHORT).show()
+                    addToPlaylistTarget = null
+                }
+            )
+        }
     }
 }
 
@@ -3432,8 +3919,14 @@ private fun NowPlayingArtworkCard(
     track: TrackItem?,
     uiState: PlaybackUiState,
     settings: DspSettings,
+    telemetry: SpectrumTelemetry,
+    showRta: Boolean,
     showSignalDetail: Boolean,
+    activeQuickName: String?,
+    activeMyPresetName: String?,
     onToggleDetail: () -> Unit,
+    onOpenQuickEq: () -> Unit,
+    onOpenMyPresets: () -> Unit,
     artSize: Dp,
     detailWidth: Dp,
     detailHeight: Dp
@@ -3448,7 +3941,7 @@ private fun NowPlayingArtworkCard(
             .height(boxH)
             .shadow(22.dp, RoundedCornerShape(corner), ambientColor = AurallisColors.Gold, spotColor = Color.Black)
             .clip(RoundedCornerShape(corner))
-            .clickable { onToggleDetail() },
+            .clickable(enabled = !showRta) { onToggleDetail() },
         contentAlignment = Alignment.Center
     ) {
         TrackArtwork(
@@ -3458,6 +3951,25 @@ private fun NowPlayingArtworkCard(
             borderColor = AurallisColors.Gold.copy(alpha = 0.45f),
             modifier = Modifier.size(artSize)
         )
+
+        // In-artwork Spectrum + EQ Curve Overlay (keeps dimmed artwork subtly visible underneath)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showRta && !showSignalDetail,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            NowPlayingRtaEqOverlay(
+                telemetry = telemetry,
+                pre = settings.preDsp,
+                activeQuickName = activeQuickName,
+                activeMyPresetName = activeMyPresetName,
+                corner = corner,
+                onOpenQuickEq = onOpenQuickEq,
+                onOpenMyPresets = onOpenMyPresets
+            )
+        }
+
         androidx.compose.animation.AnimatedVisibility(
             visible = showSignalDetail,
             enter = fadeIn(),
@@ -3499,14 +4011,14 @@ private fun NowPlayingArtworkCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "DSP ＆ SIGNAL DETAIL",
-                        color = AurallisColors.GoldBright,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.0.sp
+                        text = "出力・DSP 詳細",
+                        color = AurallisColors.TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.4.sp
                     )
                     Text(
-                        text = if (uiState.bitPerfectActive) "BIT-PERFECT" else "FP64",
+                        text = if (uiState.bitPerfectActive) "USB 直接" else "標準出力",
                         color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.Gold,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -3555,49 +4067,246 @@ private fun NowPlayingArtworkCard(
 }
 
 @Composable
-private fun NowPlayingControlsBlock(
-    track: TrackItem?,
-    uiState: PlaybackUiState,
-    compact: Boolean
+private fun NowPlayingRtaEqOverlay(
+    telemetry: SpectrumTelemetry,
+    pre: PreDspSettings,
+    activeQuickName: String?,
+    activeMyPresetName: String?,
+    corner: Dp,
+    onOpenQuickEq: () -> Unit,
+    onOpenMyPresets: () -> Unit
 ) {
-    // Concise Audio Signal Pill + Hi-Res Badge (omits '→ ...' on native passthrough!)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        if (uiState.currentTrackHiRes || track?.isHiRes == true) {
-            HiResBadge()
+    val samples = 140
+    val freqs = remember {
+        DoubleArray(samples) { i ->
+            val t = i.toDouble() / (samples - 1)
+            PeqMath.MIN_FREQ * (PeqMath.MAX_FREQ / PeqMath.MIN_FREQ).pow(t)
         }
-        val rateSummary = when {
-            uiState.isNativePassthrough && uiState.compactInputInfo.isNotBlank() -> uiState.compactInputInfo
-            uiState.compactOutputInfo.isNotBlank() -> "${uiState.compactInputInfo} → ${uiState.compactOutputInfo}"
-            else -> uiState.inputInfo
+    }
+    val totalDb = remember(pre.peqEnabled, pre.bands) {
+        DoubleArray(samples).also { out ->
+            if (pre.peqEnabled) {
+                PeqMath.evaluateResponseDb(pre.bands, freqs, out, null, -1)
+            }
         }
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(20.dp))
-                .background(AurallisColors.BgOled.copy(alpha = 0.85f))
-                .border(
-                    1.dp,
-                    if (uiState.bitPerfectActive) AurallisColors.EmeraldBorder else AurallisColors.GoldDim,
-                    RoundedCornerShape(20.dp)
-                )
-                .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 5.dp)
-        ) {
-            Text(
-                text = rateSummary,
-                color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.GoldBright,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+    }
+    val logSpan = remember { ln(PeqMath.MAX_FREQ / PeqMath.MIN_FREQ) }
+    val labelPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AurallisColors.TextMuted.copy(alpha = 0.72f).toArgb()
+            typeface = Typeface.MONOSPACE
+            textAlign = Paint.Align.CENTER
         }
     }
 
-    Spacer(modifier = Modifier.height(if (compact) 8.dp else 14.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AurallisColors.BgOled.copy(alpha = 0.72f))
+            .border(1.dp, AurallisColors.Gold.copy(alpha = 0.35f), RoundedCornerShape(corner))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        // Subtle understated EQ preset buttons docked at top of artwork
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val quickLabel = when {
+                !pre.peqEnabled -> "かんたん: OFF"
+                activeQuickName != null -> "かんたん: $activeQuickName"
+                else -> "かんたんEQ"
+            }
+            val presetLabel = if (pre.peqEnabled && activeMyPresetName != null) {
+                "マイ: $activeMyPresetName"
+            } else {
+                "マイプリセット"
+            }
+            SubtleOverlayEqPill(
+                label = quickLabel,
+                active = pre.peqEnabled && activeQuickName != null,
+                onClick = onOpenQuickEq,
+                modifier = Modifier.weight(1f)
+            )
+            SubtleOverlayEqPill(
+                label = presetLabel,
+                active = pre.peqEnabled && activeMyPresetName != null,
+                onClick = onOpenMyPresets,
+                modifier = Modifier.weight(1f)
+            )
+        }
 
-    // Track Title & Artist
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Background Spectrum Analyzer + Foreground EQ Frequency Response Curve
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            val padL = 6.dp.toPx()
+            val padR = 6.dp.toPx()
+            val padT = 8.dp.toPx()
+            val padB = 18.dp.toPx()
+            val plotW = (size.width - padL - padR).coerceAtLeast(24f)
+            val plotH = (size.height - padT - padB).coerceAtLeast(24f)
+            val bottomY = padT + plotH
+
+            // 1. Background 32-band RTA spectrum (richer translucent backdrop behind EQ curve)
+            val bands = telemetry.bands
+            val count = bands.size.coerceAtLeast(1)
+            val gap = 2.dp.toPx()
+            val barW = ((plotW - gap * (count - 1)) / count).coerceAtLeast(2f)
+            val specBrush = Brush.verticalGradient(
+                colors = listOf(
+                    AurallisColors.Amber.copy(alpha = 0.58f),
+                    AurallisColors.Gold.copy(alpha = 0.44f),
+                    AurallisColors.GoldDim.copy(alpha = 0.18f)
+                ),
+                startY = padT,
+                endY = bottomY
+            )
+            val capH = 2.dp.toPx()
+            for (i in 0 until count) {
+                val frac = (bands[i].coerceIn(0, 99) / 99f)
+                val barH = (plotH * frac * 0.92f).coerceAtLeast(2f)
+                val x = padL + i * (barW + gap)
+                val topY = bottomY - barH
+                drawRoundRect(
+                    brush = specBrush,
+                    topLeft = Offset(x, topY),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                )
+                if (frac > 0.04f) {
+                    drawRoundRect(
+                        color = AurallisColors.GoldBright.copy(alpha = 0.52f),
+                        topLeft = Offset(x, topY),
+                        size = Size(barW, capH.coerceAtMost(barH)),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                    )
+                }
+            }
+
+            // 2. Subtle reference grid (+6, 0, -6 dB)
+            fun dbToY(db: Double): Float {
+                val clamped = db.coerceIn(-PeqMath.MAX_DB, PeqMath.MAX_DB)
+                val norm = (PeqMath.MAX_DB - clamped) / (2.0 * PeqMath.MAX_DB)
+                return padT + (norm * plotH).toFloat()
+            }
+            val zeroY = dbToY(0.0)
+            drawLine(
+                color = Color.White.copy(alpha = 0.07f),
+                start = Offset(padL, dbToY(6.0)),
+                end = Offset(padL + plotW, dbToY(6.0)),
+                strokeWidth = 0.75.dp.toPx()
+            )
+            drawLine(
+                color = Color.White.copy(alpha = 0.07f),
+                start = Offset(padL, dbToY(-6.0)),
+                end = Offset(padL + plotW, dbToY(-6.0)),
+                strokeWidth = 0.75.dp.toPx()
+            )
+            drawLine(
+                color = Color.White.copy(alpha = 0.15f),
+                start = Offset(padL, zeroY),
+                end = Offset(padL + plotW, zeroY),
+                strokeWidth = 0.9.dp.toPx()
+            )
+
+            // 3. Foreground EQ curve (Active = luminous champagne gold; OFF = greyed-out flat line)
+            if (!pre.peqEnabled) {
+                drawLine(
+                    color = AurallisColors.TextMuted.copy(alpha = 0.48f),
+                    start = Offset(padL, zeroY),
+                    end = Offset(padL + plotW, zeroY),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            } else {
+                val curvePath = Path()
+                val fillPath = Path()
+                for (i in totalDb.indices) {
+                    val x = padL + (i.toFloat() / (samples - 1)) * plotW
+                    val y = dbToY(totalDb[i])
+                    if (i == 0) {
+                        curvePath.moveTo(x, y)
+                        fillPath.moveTo(x, zeroY)
+                        fillPath.lineTo(x, y)
+                    } else {
+                        curvePath.lineTo(x, y)
+                        fillPath.lineTo(x, y)
+                    }
+                }
+                fillPath.lineTo(padL + plotW, zeroY)
+                fillPath.close()
+
+                drawPath(fillPath, color = AurallisColors.Gold.copy(alpha = 0.14f))
+                drawPath(
+                    path = curvePath,
+                    color = AurallisColors.GoldBright,
+                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
+
+            // 4. Subtle bottom frequency labels
+            labelPaint.textSize = 8.5.sp.toPx()
+            val freqTicks = listOf(50.0 to "50", 200.0 to "200", 1000.0 to "1k", 5000.0 to "5k", 16000.0 to "16k")
+            drawIntoCanvas { canvas ->
+                freqTicks.forEach { (hz, lbl) ->
+                    val norm = (ln(hz / PeqMath.MIN_FREQ) / logSpan).toFloat().coerceIn(0f, 1f)
+                    val x = padL + norm * plotW
+                    canvas.nativeCanvas.drawText(lbl, x, size.height - 3.dp.toPx(), labelPaint)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtleOverlayEqPill(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(7.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                if (active) AurallisColors.GoldDarkBg.copy(alpha = 0.45f)
+                else AurallisColors.BgOled.copy(alpha = 0.42f)
+            )
+            .border(
+                0.75.dp,
+                if (active) AurallisColors.Gold.copy(alpha = 0.45f)
+                else AurallisColors.BorderSubtle.copy(alpha = 0.45f),
+                shape
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (active) AurallisColors.GoldBright.copy(alpha = 0.88f) else AurallisColors.TextSecondary.copy(alpha = 0.78f),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun NowPlayingControlsBlock(
+    track: TrackItem?,
+    uiState: PlaybackUiState,
+    compact: Boolean,
+    onAddToPlaylist: () -> Unit
+) {
+    // Track Title & Artist first for clean visual hierarchy
     Text(
         text = track?.title ?: "曲を選択してください",
         color = AurallisColors.TextPrimary,
@@ -3623,7 +4332,32 @@ private fun NowPlayingControlsBlock(
         )
     }
 
-    Spacer(modifier = Modifier.height(if (compact) 10.dp else 20.dp))
+    Spacer(modifier = Modifier.height(if (compact) 6.dp else 10.dp))
+
+    // Subtle compact Audio Signal Line + Hi-Res Badge below artist
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (uiState.currentTrackHiRes || track?.isHiRes == true) {
+            HiResBadge()
+        }
+        val rateSummary = when {
+            uiState.isNativePassthrough && uiState.compactInputInfo.isNotBlank() -> uiState.compactInputInfo
+            uiState.compactOutputInfo.isNotBlank() -> "${uiState.compactInputInfo} → ${uiState.compactOutputInfo}"
+            else -> uiState.inputInfo
+        }
+        Text(
+            text = rateSummary,
+            color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.TextSecondary,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+
+    Spacer(modifier = Modifier.height(if (compact) 10.dp else 16.dp))
 
     // Qobuz-style Softly Glowing Champagne Gold Seek Bar
     val dur = uiState.durationSec.coerceAtLeast(1.0)
@@ -3712,12 +4446,13 @@ private fun NowPlayingControlsBlock(
 
     Spacer(modifier = Modifier.height(if (compact) 10.dp else 16.dp))
 
-    // Secondary Controls Row: Shuffle • Repeat • Favorite Heart (Heart on the right!)
+    // Secondary Controls Row: Shuffle • Repeat • Favorite Heart • Add to Playlist (+)
     val isCurFav = track != null && (track.stableKey in uiState.favoriteKeys || track.uri.toString() in uiState.favoriteKeys)
     val repeatActive = uiState.repeatMode != RepeatMode.OFF
+    val canAddPlaylist = track != null && !uiState.upnpEnabled
     val secSize = if (compact) 38.dp else 42.dp
     Row(
-        modifier = Modifier.fillMaxWidth(0.76f),
+        modifier = Modifier.fillMaxWidth(0.86f),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -3779,6 +4514,26 @@ private fun NowPlayingControlsBlock(
                 filled = isCurFav,
                 color = if (isCurFav) AurallisColors.GoldBright else AurallisColors.TextSecondary,
                 modifier = Modifier.size(if (compact) 19.dp else 22.dp)
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(secSize)
+                .clip(CircleShape)
+                .background(Color.Transparent)
+                .border(
+                    1.dp,
+                    if (canAddPlaylist) AurallisColors.BorderSubtle.copy(alpha = 0.65f)
+                    else AurallisColors.BorderSubtle.copy(alpha = 0.28f),
+                    CircleShape
+                )
+                .clickable(enabled = canAddPlaylist) { onAddToPlaylist() },
+            contentAlignment = Alignment.Center
+        ) {
+            PlusIcon(
+                color = if (canAddPlaylist) AurallisColors.TextSecondary else AurallisColors.TextDisabled,
+                modifier = Modifier.size(if (compact) 18.dp else 20.dp)
             )
         }
     }

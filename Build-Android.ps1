@@ -31,12 +31,15 @@ $apkSrc = if ($Variant -eq "release") {
 } else {
     Join-Path $projectRoot 'app\build\outputs\apk\debug\app-debug.apk'
 }
+$gradleBuildText = Get-Content (Join-Path $projectRoot 'app\build.gradle.kts') -Raw
+$verMatch = [regex]::Match($gradleBuildText, 'versionName\s*=\s*"([^"]+)"')
+$versionName = if ($verMatch.Success) { $verMatch.Groups[1].Value } else { "1.0.5" }
 $distDir = Join-Path $projectRoot 'dist'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 $apkDst = if ($Variant -eq "release") {
-    Join-Path $distDir "AurallisCore-Android-v1.0.1.apk"
+    Join-Path $distDir "AurallisCore-Android-v$versionName.apk"
 } else {
-    Join-Path $distDir "AurallisCore-Android-v1.0.1-debug.apk"
+    Join-Path $distDir "AurallisCore-Android-v$versionName-debug.apk"
 }
 Copy-Item -Force $apkSrc $apkDst
 $info = Get-Item $apkDst

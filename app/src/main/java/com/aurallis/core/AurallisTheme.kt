@@ -97,7 +97,7 @@ fun AurallisTheme(content: @Composable () -> Unit) {
 @Composable
 fun AurallisCard(
     title: String? = null,
-    accent: Color = AurallisColors.Gold,
+    accent: Color = AurallisColors.TextSecondary,
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -119,9 +119,9 @@ fun AurallisCard(
                 Text(
                     text = title,
                     color = accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.1.sp
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.4.sp
                 )
                 trailing?.invoke()
             }
@@ -286,7 +286,8 @@ fun SafeVolumeBar(
     maxVolumeDb: Double,
     muted: Boolean,
     onVolumeChange: (Double) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    barHeight: Dp = 44.dp
 ) {
     val minDb = -99.0
     val topDb = 0.0
@@ -300,20 +301,28 @@ fun SafeVolumeBar(
         return stepped.coerceIn(minDb, maxVolumeDb)
     }
 
+    fun xToFrac(xPx: Float, widthPx: Float, padPx: Float): Float {
+        val startX = padPx
+        val endX = (widthPx - padPx).coerceAtLeast(startX + 1f)
+        return ((xPx - startX) / (endX - startX)).coerceIn(0f, 1f)
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(barHeight)
             .pointerInput(maxVolumeDb) {
+                val padPx = 8.dp.toPx()
                 detectTapGestures { offset ->
-                    val f = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val f = xToFrac(offset.x, size.width.toFloat(), padPx)
                     onVolumeChange(fracToDb(f))
                 }
             }
             .pointerInput(maxVolumeDb) {
+                val padPx = 8.dp.toPx()
                 detectHorizontalDragGestures { change, _ ->
                     change.consume()
-                    val f = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val f = xToFrac(change.position.x, size.width.toFloat(), padPx)
                     onVolumeChange(fracToDb(f))
                 }
             },
@@ -677,6 +686,58 @@ fun MoreVertIcon(color: Color = AurallisColors.TextSecondary, modifier: Modifier
         drawCircle(color = color, radius = r, center = Offset(cx, size.height * 0.24f))
         drawCircle(color = color, radius = r, center = Offset(cx, size.height * 0.50f))
         drawCircle(color = color, radius = r, center = Offset(cx, size.height * 0.76f))
+    }
+}
+
+/**
+ * Monochrome 5-bar Audio Waveform vector icon (Now Playing RTA + EQ toggle).
+ */
+@Composable
+fun WaveformIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = (size.minDimension * 0.115f).coerceAtLeast(1.7.dp.toPx())
+        val xs = floatArrayOf(0.16f, 0.33f, 0.50f, 0.67f, 0.84f)
+        val halfHeights = floatArrayOf(0.16f, 0.31f, 0.42f, 0.26f, 0.14f)
+        val cy = h * 0.50f
+        for (i in xs.indices) {
+            val x = w * xs[i]
+            val hh = h * halfHeights[i]
+            drawLine(
+                color = color,
+                start = Offset(x, cy - hh),
+                end = Offset(x, cy + hh),
+                strokeWidth = sw,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+/**
+ * Monochrome Plus (+) vector icon (Add to Playlist).
+ */
+@Composable
+fun PlusIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.9.dp.toPx()
+        drawLine(
+            color = color,
+            start = Offset(w * 0.50f, h * 0.20f),
+            end = Offset(w * 0.50f, h * 0.80f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.20f, h * 0.50f),
+            end = Offset(w * 0.80f, h * 0.50f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round
+        )
     }
 }
 

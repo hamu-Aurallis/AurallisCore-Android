@@ -19,6 +19,8 @@ object AurallisNative {
     const val FMT_PCM_16BIT = 3
     const val FMT_PCM_24_IN_32_LSB = 4
     const val FMT_DSD_U32_BE = 5
+    const val FMT_DSD_U32_LE = 6
+    const val FMT_DSD_U16_LE = 7
 
     external fun nativeCreate(): Long
     external fun nativeDestroy(handle: Long)
@@ -28,6 +30,7 @@ object AurallisNative {
         inputRate: Int,
         outputMode: Int,
         pcmTargetRate: Int,
+        dsdBaseFamily: Int,
         filterName: String,
         modulatorName: String,
         pcmShaperName: String,
@@ -81,6 +84,8 @@ object AurallisNative {
 
     external fun nativeSetForeground(handle: Long, foreground: Boolean)
     external fun nativeGetWorkerTid(handle: Long): Int
+    external fun nativeGetActiveShaperOrder(handle: Long): Int
+    external fun nativeGetLastQoSStatus(): String
 
     external fun nativePollTelemetry(
         handle: Long,
@@ -113,7 +118,11 @@ object AurallisNative {
         requestedRate: Int,
         wantDop: Boolean,
         wantNativeDsd: Boolean,
-        outParams4: IntArray,
+        overrideAltSetting: Int,
+        maxRateHz: Int,
+        dsdPackingCode: Int,
+        dopAlignmentCode: Int,
+        outParams7: IntArray,
         outErr1: Array<String?>
     ): Long
     external fun nativeUsbWrite(usbHandle: Long, data: ByteArray, offset: Int, len: Int): Int
@@ -127,8 +136,9 @@ object AurallisNative {
     external fun nativeUsbFlush(usbHandle: Long)
     external fun nativeUsbGetIoTid(usbHandle: Long): Int
     external fun nativeUsbUnderruns(usbHandle: Long): Long
-    external fun nativeUsbGetDiag(usbHandle: Long, out6: LongArray)
-    external fun nativeUsbClose(usbHandle: Long)
+    external fun nativeUsbGetDiag(usbHandle: Long, out8: LongArray)
+    external fun nativeUsbGetLastTelemetryHistory(): String
+    external fun nativeUsbClose(usbHandle: Long, reattachKernel: Boolean)
 
     // ALSA /dev/snd probe (DAP internal DAC capability check)
     external fun nativeProbeAlsa(): String

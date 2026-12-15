@@ -15,7 +15,10 @@ import android.util.Log
 data class UsbDacCandidate(
     val device: UsbDevice,
     val displayName: String,
-    val hasPermission: Boolean
+    val hasPermission: Boolean,
+    val vendorId: Int = device.vendorId,
+    val productId: Int = device.productId,
+    val vidPid: String = formatVidPid(device.vendorId, device.productId)
 )
 
 object UsbAudioManager {

@@ -267,10 +267,13 @@ struct ModulationPipeline::Impl {
             worker = std::make_unique<BlockWorker>([this] { render(); });
         }
     }
+    ~Impl() {
+        // Always stop and join the modulation worker BEFORE destroying input/output buffers!
+        worker.reset();
+    }
 
     Modulator stereo;
     unsigned discard = 0;
-    std::unique_ptr<BlockWorker> worker;
     std::vector<Frame> input;
     std::vector<BytePair> output;
     BytePair partial{};
@@ -279,6 +282,7 @@ struct ModulationPipeline::Impl {
     ModulationStats published{};
     double last_sec = 0.0;
     double total_mod_sec = 0.0;
+    std::unique_ptr<BlockWorker> worker;
 
     void render() {
         const auto t0 = std::chrono::steady_clock::now();

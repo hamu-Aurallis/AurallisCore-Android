@@ -75,7 +75,7 @@ internal fun PeqPresetControls(pre: PreDspSettings, onUpdate: (PreDspSettings) -
         if (pre.peqEnabled) quickPresets.firstOrNull { it.curve == current } else null
     }
 
-    // Row 1: Master PEQ toggle + Flat reset
+    // Row 1: Master PEQ toggle + Flat (dB only) + Full Reset (Hz/Q/Type/dB)
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -87,11 +87,23 @@ internal fun PeqPresetControls(pre: PreDspSettings, onUpdate: (PreDspSettings) -
             color = if (pre.peqEnabled) AurallisColors.GoldBright else AurallisColors.TextMuted,
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp
+            fontSize = 11.5.sp
         )
         Spacer(Modifier.weight(1f))
         PeqButton(
             label = "フラット",
+            modifier = Modifier.heightIn(min = 34.dp)
+        ) {
+            onUpdate(
+                pre.copy(
+                    peqPreampDb = 0.0,
+                    bands = pre.bands.map { it.copy(gainDb = 0.0) }
+                )
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        PeqButton(
+            label = "値をリセット",
             modifier = Modifier.heightIn(min = 34.dp)
         ) {
             onUpdate(pre.copy(peqPreampDb = 0.0, bands = PreDspSettings.defaultPeqBands()))
@@ -129,14 +141,15 @@ internal fun PeqPresetControls(pre: PreDspSettings, onUpdate: (PreDspSettings) -
 
     if (showQuickEq) {
         QuickEqDialog(
+            peqEnabled = pre.peqEnabled,
             activePreset = activeQuick,
             onDismiss = { showQuickEq = false },
             onSelect = { preset ->
                 onUpdate(preset.curve.applyTo(pre))
                 showQuickEq = false
             },
-            onFlat = {
-                onUpdate(pre.copy(peqPreampDb = 0.0, bands = PreDspSettings.defaultPeqBands()))
+            onFlatOff = {
+                onUpdate(pre.copy(peqEnabled = false, peqPreampDb = 0.0, bands = PreDspSettings.defaultPeqBands()))
                 showQuickEq = false
             }
         )
@@ -163,6 +176,7 @@ internal fun PeqPresetControls(pre: PreDspSettings, onUpdate: (PreDspSettings) -
 private fun MiniEqCurvePreview(
     bands: List<PeqBandState>,
     highlighted: Boolean,
+    dimmed: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val samples = 48
@@ -172,9 +186,9 @@ private fun MiniEqCurvePreview(
             PeqMath.MIN_FREQ * (PeqMath.MAX_FREQ / PeqMath.MIN_FREQ).pow(t)
         }
     }
-    val response = remember(bands) {
+    val response = remember(bands, dimmed) {
         DoubleArray(samples).also { out ->
-            PeqMath.evaluateResponseDb(bands, freqs, out, null, -1)
+            if (!dimmed) PeqMath.evaluateResponseDb(bands, freqs, out, null, -1)
         }
     }
 
@@ -201,6 +215,17 @@ private fun MiniEqCurvePreview(
             end = Offset(padX + plotW, zeroY),
             strokeWidth = 1f
         )
+
+        if (dimmed) {
+            drawLine(
+                color = AurallisColors.TextMuted.copy(alpha = 0.55f),
+                start = Offset(padX, zeroY),
+                end = Offset(padX + plotW, zeroY),
+                strokeWidth = 1.6.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            return@Canvas
+        }
 
         val maxScaleDb = 5.0
         val path = Path()
@@ -232,13 +257,15 @@ private fun MiniEqCurvePreview(
 }
 
 @Composable
-private fun QuickEqDialog(
+internal fun QuickEqDialog(
+    peqEnabled: Boolean,
     activePreset: QuickEqPreset?,
     onDismiss: () -> Unit,
     onSelect: (QuickEqPreset) -> Unit,
-    onFlat: () -> Unit
+    onFlatOff: () -> Unit
 ) {
     val scroll = rememberScrollState()
+    val flatBands = remember { PreDspSettings.defaultPeqBands() }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = AurallisColors.BgCard,
@@ -262,8 +289,47 @@ private fun QuickEqDialog(
                     .verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                // Flat (OFF) entry at the top of Quick EQ
+                val offSelected = !peqEnabled
+                val offShape = RoundedCornerShape(9.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(offShape)
+                        .background(if (offSelected) AurallisColors.BgOled else AurallisColors.BgControl)
+                        .border(
+                            1.dp,
+                            if (offSelected) AurallisColors.TextMuted else AurallisColors.BorderSubtle,
+                            offShape
+                        )
+                        .clickable(role = Role.Button) { onFlatOff() }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "フラット (OFF)",
+                            color = if (offSelected) AurallisColors.TextPrimary else AurallisColors.TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "EQ をオフにして全バンドをフラット（0 dB）に戻します",
+                            color = AurallisColors.TextMuted,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    MiniEqCurvePreview(bands = flatBands, highlighted = false, dimmed = true)
+                }
+
                 quickPresets.forEach { preset ->
-                    val selected = activePreset?.name == preset.name
+                    val selected = peqEnabled && activePreset?.name == preset.name
                     val shape = RoundedCornerShape(9.dp)
                     Row(
                         modifier = Modifier
@@ -303,11 +369,6 @@ private fun QuickEqDialog(
                 }
             }
         },
-        dismissButton = {
-            TextButton(onClick = onFlat) {
-                Text("フラットに戻す", color = AurallisColors.TextSecondary)
-            }
-        },
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("閉じる", color = AurallisColors.GoldBright)
@@ -319,7 +380,7 @@ private fun QuickEqDialog(
 private enum class PresetAction { Save, Rename, Overwrite, Delete }
 
 @Composable
-private fun PresetDialog(
+internal fun PresetDialog(
     slots: List<PeqPreset?>,
     current: PeqCurve,
     onDismiss: () -> Unit,

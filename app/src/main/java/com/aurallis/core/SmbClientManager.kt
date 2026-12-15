@@ -159,6 +159,7 @@ object SmbClientManager {
                     if (!t.smbPath.isNullOrBlank()) o.put("smbPath", t.smbPath)
                     if (t.smbFileSize > 0L) o.put("sz", t.smbFileSize)
                     if (!t.smbCoverPath.isNullOrBlank()) o.put("cov", t.smbCoverPath)
+                    if (!t.localCoverUri.isNullOrBlank()) o.put("lcov", t.localCoverUri)
                     if (t.sourceId.isNotBlank()) o.put("src", t.sourceId)
                     w.write(o.toString())
                     w.newLine()
@@ -217,6 +218,7 @@ object SmbClientManager {
                         smbPath = smbPath,
                         smbFileSize = o.optLong("sz", 0L),
                         smbCoverPath = o.optString("cov", "").takeIf { it.isNotBlank() },
+                        localCoverUri = o.optString("lcov", "").takeIf { it.isNotBlank() },
                         sourceId = o.optString("src", cacheId)
                     )
                 )
@@ -650,9 +652,14 @@ object SmbClientManager {
                         val ext = lower.substringAfterLast('.', "")
                         if (ext in supportedAudioExts) {
                             audioFiles.add(name to e.endOfFile)
-                        } else {
-                            val rank = coverFilePriority.indexOf(lower)
-                            if (rank in 0 until bestCoverRank) {
+                        } else if (ext in setOf("jpg", "jpeg", "png", "webp", "bmp")) {
+                            val exactRank = coverFilePriority.indexOf(lower)
+                            val rank = when {
+                                exactRank >= 0 -> exactRank
+                                lower.contains("cover") || lower.contains("folder") || lower.contains("front") || lower.contains("jacket") || lower.contains("album") -> 100
+                                else -> 200
+                            }
+                            if (rank < bestCoverRank) {
                                 bestCoverRank = rank
                                 bestCoverName = name
                             }

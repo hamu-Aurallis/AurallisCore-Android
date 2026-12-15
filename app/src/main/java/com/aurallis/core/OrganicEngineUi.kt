@@ -62,7 +62,8 @@ import kotlin.math.roundToInt
 fun AurallisOrganicEngineDeck(
     settings: DspSettings,
     onUpdateOrganic: (OrganicSettings) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val org = settings.organic
     val lowRateBypass = settings.outputMode == OutputMode.PCM && settings.targetRateMode.mult in listOf(0, 2)
@@ -102,7 +103,7 @@ fun AurallisOrganicEngineDeck(
                     )
                 }
             }
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 8.dp else 10.dp)
     ) {
         // Header: Glowing status LED + Title + PC-style Pill Toggles
         Row(
@@ -154,20 +155,20 @@ fun AurallisOrganicEngineDeck(
             )
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(if (compact) 5.dp else 8.dp))
         HorizontalDivider(color = Color(0xFF1C2434), thickness = 1.dp)
 
         if (org.enabled && lowRateBypass) {
-            Spacer(modifier = Modifier.height(7.dp))
+            Spacer(modifier = Modifier.height(if (compact) 4.dp else 7.dp))
             Text(
                 text = "※ PCM 176.4 kHz 未満は自動バイパス（4x 以上または DSD 推奨）",
                 color = AurallisColors.Amber.copy(alpha = 0.90f),
-                fontSize = 10.5.sp,
-                lineHeight = 14.sp
+                fontSize = if (compact) 10.sp else 10.5.sp,
+                lineHeight = 13.sp
             )
         }
 
-        Spacer(modifier = Modifier.height(9.dp))
+        Spacer(modifier = Modifier.height(if (compact) 6.dp else 9.dp))
 
         // Split Body: Left Showcase Visual + Right Compressed Controls
         Row(
@@ -185,17 +186,17 @@ fun AurallisOrganicEngineDeck(
                 showBadge = true,
                 onClick = { onUpdateOrganic(org.copy(enabled = !org.enabled)) },
                 modifier = Modifier
-                    .width(92.dp)
+                    .width(if (compact) 84.dp else 92.dp)
                     .fillMaxHeight()
-                    .heightIn(min = 212.dp)
+                    .heightIn(min = if (compact) 172.dp else 212.dp)
             )
 
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(if (compact) 8.dp else 10.dp))
 
             // Right: Topology Dropdown + 3 Compressed Precision Sliders
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+                verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp)
             ) {
                 OrganicTopologySelector(
                     selected = org.topology,
@@ -243,15 +244,17 @@ fun AurallisOrganicEngineDeck(
                     onValueChange = { onUpdateOrganic(org.copy(harmonic = it)) }
                 )
 
-                Text(
-                    text = "左右ドラッグ調整 · %タップで推奨値",
-                    color = AurallisColors.TextMuted,
-                    fontSize = 9.5.sp,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (!compact) {
+                    Text(
+                        text = "左右ドラッグ調整 · %タップで推奨値",
+                        color = AurallisColors.TextMuted,
+                        fontSize = 9.5.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
     }

@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 // The master bypass and other DSP controls are independent of the saved EQ curve.
-internal data class PeqCurve(val preampDb: Double, val bands: List<PeqBandState>) {
+data class PeqCurve(val preampDb: Double, val bands: List<PeqBandState>) {
     fun applyTo(pre: PreDspSettings) = pre.copy(
         peqEnabled = true, peqPreampDb = preampDb, bands = bands
     )

@@ -5,6 +5,7 @@
 #include "aurallis/dsp.hpp"
 #include "aurallis/pre_dsp.hpp"
 #include "aurallis/profiles.hpp"
+#include "aurallis/realtime_qos.hpp"
 #include "aurallis/spectrum.hpp"
 #include "android_file_reader.hpp"
 #include "uac2_usb_driver.hpp"
@@ -101,10 +102,11 @@ struct AurallisEngine {
     std::atomic<double> last_peak_dbtp{-120.0};
     std::atomic<double> last_gr_db{0.0};
     std::atomic<unsigned> active_fir_taps{0};
+    std::atomic<unsigned> active_shaper_order{0};
     std::atomic<bool> app_foreground{true};
     std::atomic<int32_t> mod_worker_tid{0};
 
-    int configure(unsigned in_rate, int mode, unsigned target_pcm_rate,
+    int configure(unsigned in_rate, int mode, unsigned target_pcm_rate, int dsd_base_family,
                   const std::string& filter_name, const std::string& mod_name,
                   const std::string& shaper_name, double vol_db, bool is_muted,
                   bool safe_headroom) {
@@ -116,7 +118,10 @@ struct AurallisEngine {
         dop_marker_high = false;
         dsd_pending.clear();
 
-        const unsigned base_rate = (input_rate % 48000u == 0) ? 48000u : 44100u;
+        const unsigned auto_base = (input_rate % 48000u == 0) ? 48000u : 44100u;
+        const unsigned base_rate = (output_mode == 0)
+            ? auto_base
+            : (dsd_base_family == 1 ? 44100u : (dsd_base_family == 2 ? 48000u : auto_base));
         auto filter = select_mobile_filter(filter_name);
 
         dsd::DspOptions opt{};
@@ -164,7 +169,9 @@ struct AurallisEngine {
         converter->begin_fade_in(0.045);
         spectrum.reset();
         const unsigned taps = converter->fir_taps();
+        const unsigned eff_shaper_order = (output_mode == 0) ? converter->pcm_active_shaper_order() : 0u;
         active_fir_taps.store(taps, std::memory_order_relaxed);
+        active_shaper_order.store(eff_shaper_order, std::memory_order_relaxed);
         last_rt_speed.store(0.0, std::memory_order_relaxed);
         int32_t wtid = 0;
         if (converter->parallel_modulation()) {
@@ -176,9 +183,12 @@ struct AurallisEngine {
         }
         mod_worker_tid.store(wtid, std::memory_order_release);
 
-        LOGI("Configured AurallisEngine: in=%u mode=%d out=%u filter=%s taps=%u amp=%d parallel=%d modTid=%d",
-             input_rate, output_mode, output_rate, filter_name.c_str(), taps,
-             amp_cfg.enabled ? 1 : 0, converter->parallel_modulation() ? 1 : 0, wtid);
+        const bool amp_active_here = amp_cfg.enabled && (output_mode != 0 || output_rate >= dsd::AmpOptions::minimum_pcm_rate);
+        LOGI("Configured AurallisEngine: in=%u mode=%d base=%u(fam=%d) out=%u filter=%s taps=%u shaper=%s(effOrder=%u) amp=%d(active=%d) parallel=%d modTid=%d",
+             input_rate, output_mode, base_rate, dsd_base_family, output_rate, filter_name.c_str(), taps,
+             shaper_name.c_str(), eff_shaper_order,
+             amp_cfg.enabled ? 1 : 0, amp_active_here ? 1 : 0,
+             converter->parallel_modulation() ? 1 : 0, wtid);
         return static_cast<int>(output_rate);
     }
 
@@ -290,29 +300,63 @@ struct AurallisEngine {
                 written_bytes = static_cast<int>(take_pairs * frame_bytes);
             }
         } else {
-            // Native UAC2 DSD_U32_BE (4 DSD bytes per channel = 8 bytes per stereo frame) with exact carryover
+            // Native UAC2 DSD packing with exact carryover:
+            //   5 = DSD_U32_BE (4 bytes/ch, oldest byte first)
+            //   6 = DSD_U32_LE (4 bytes/ch, 32-bit LE word: newest byte first)
+            //   7 = DSD_U16_LE (2 bytes/ch, 16-bit LE word: newest byte first)
             const auto dsd_bytes = converter->process(post_pre, 0.0);
             dsd_pending.insert(dsd_pending.end(), dsd_bytes.begin(), dsd_bytes.end());
-            const size_t avail_quads = dsd_pending.size() / 4;
-            const size_t max_quads = static_cast<size_t>(out_cap_bytes) / 8;
-            const size_t take_quads = std::min(avail_quads, max_quads);
-            if (take_quads > 0) {
-                uint8_t* dst = out_bytes;
-                for (size_t q = 0; q < take_quads; ++q) {
-                    const size_t base = 4 * q;
-                    // Big-Endian 32-bit word: oldest DSD byte first, MSB-first bit order
-                    dst[0] = dsd::reverse_bits(dsd_pending[base + 0].l);
-                    dst[1] = dsd::reverse_bits(dsd_pending[base + 1].l);
-                    dst[2] = dsd::reverse_bits(dsd_pending[base + 2].l);
-                    dst[3] = dsd::reverse_bits(dsd_pending[base + 3].l);
-                    dst[4] = dsd::reverse_bits(dsd_pending[base + 0].r);
-                    dst[5] = dsd::reverse_bits(dsd_pending[base + 1].r);
-                    dst[6] = dsd::reverse_bits(dsd_pending[base + 2].r);
-                    dst[7] = dsd::reverse_bits(dsd_pending[base + 3].r);
-                    dst += 8;
+            if (out_format == 7) {
+                const size_t avail_pairs = dsd_pending.size() / 2;
+                const size_t max_pairs = static_cast<size_t>(out_cap_bytes) / 4;
+                const size_t take_pairs = std::min(avail_pairs, max_pairs);
+                if (take_pairs > 0) {
+                    uint8_t* dst = out_bytes;
+                    for (size_t p = 0; p < take_pairs; ++p) {
+                        const size_t base = 2 * p;
+                        dst[0] = dsd::reverse_bits(dsd_pending[base + 1].l);
+                        dst[1] = dsd::reverse_bits(dsd_pending[base + 0].l);
+                        dst[2] = dsd::reverse_bits(dsd_pending[base + 1].r);
+                        dst[3] = dsd::reverse_bits(dsd_pending[base + 0].r);
+                        dst += 4;
+                    }
+                    dsd_pending.erase(dsd_pending.begin(), dsd_pending.begin() + static_cast<std::ptrdiff_t>(take_pairs * 2));
+                    written_bytes = static_cast<int>(take_pairs * 4);
                 }
-                dsd_pending.erase(dsd_pending.begin(), dsd_pending.begin() + static_cast<std::ptrdiff_t>(take_quads * 4));
-                written_bytes = static_cast<int>(take_quads * 8);
+            } else {
+                const bool little_endian = (out_format == 6);
+                const size_t avail_quads = dsd_pending.size() / 4;
+                const size_t max_quads = static_cast<size_t>(out_cap_bytes) / 8;
+                const size_t take_quads = std::min(avail_quads, max_quads);
+                if (take_quads > 0) {
+                    uint8_t* dst = out_bytes;
+                    for (size_t q = 0; q < take_quads; ++q) {
+                        const size_t base = 4 * q;
+                        if (little_endian) {
+                            dst[0] = dsd::reverse_bits(dsd_pending[base + 3].l);
+                            dst[1] = dsd::reverse_bits(dsd_pending[base + 2].l);
+                            dst[2] = dsd::reverse_bits(dsd_pending[base + 1].l);
+                            dst[3] = dsd::reverse_bits(dsd_pending[base + 0].l);
+                            dst[4] = dsd::reverse_bits(dsd_pending[base + 3].r);
+                            dst[5] = dsd::reverse_bits(dsd_pending[base + 2].r);
+                            dst[6] = dsd::reverse_bits(dsd_pending[base + 1].r);
+                            dst[7] = dsd::reverse_bits(dsd_pending[base + 0].r);
+                        } else {
+                            // Big-Endian 32-bit word: oldest DSD byte first, MSB-first bit order
+                            dst[0] = dsd::reverse_bits(dsd_pending[base + 0].l);
+                            dst[1] = dsd::reverse_bits(dsd_pending[base + 1].l);
+                            dst[2] = dsd::reverse_bits(dsd_pending[base + 2].l);
+                            dst[3] = dsd::reverse_bits(dsd_pending[base + 3].l);
+                            dst[4] = dsd::reverse_bits(dsd_pending[base + 0].r);
+                            dst[5] = dsd::reverse_bits(dsd_pending[base + 1].r);
+                            dst[6] = dsd::reverse_bits(dsd_pending[base + 2].r);
+                            dst[7] = dsd::reverse_bits(dsd_pending[base + 3].r);
+                        }
+                        dst += 8;
+                    }
+                    dsd_pending.erase(dsd_pending.begin(), dsd_pending.begin() + static_cast<std::ptrdiff_t>(take_quads * 4));
+                    written_bytes = static_cast<int>(take_quads * 8);
+                }
             }
         }
 
@@ -348,7 +392,7 @@ Java_com_aurallis_core_AurallisNative_nativeDestroy(JNIEnv*, jclass, jlong handl
 JNIEXPORT jint JNICALL
 Java_com_aurallis_core_AurallisNative_nativeConfigure(
     JNIEnv* env, jclass, jlong handle,
-    jint input_rate, jint output_mode, jint pcm_target_rate,
+    jint input_rate, jint output_mode, jint pcm_target_rate, jint dsd_base_family,
     jstring jfilter, jstring jmod, jstring jshaper,
     jdouble volume_db, jboolean muted, jboolean safe_headroom) {
     auto* eng = reinterpret_cast<AurallisEngine*>(handle);
@@ -356,6 +400,7 @@ Java_com_aurallis_core_AurallisNative_nativeConfigure(
     try {
         return eng->configure(
             static_cast<unsigned>(input_rate), output_mode, static_cast<unsigned>(pcm_target_rate),
+            static_cast<int>(dsd_base_family),
             jstring_to_utf8(env, jfilter), jstring_to_utf8(env, jmod), jstring_to_utf8(env, jshaper),
             volume_db, muted == JNI_TRUE, safe_headroom == JNI_TRUE);
     } catch (const std::exception& e) {
@@ -790,7 +835,8 @@ JNIEXPORT jlong JNICALL
 Java_com_aurallis_core_AurallisNative_nativeUsbOpen(
     JNIEnv* env, jclass, jint usbfs_fd, jbyteArray jraw_desc,
     jint requested_rate, jboolean want_dop, jboolean want_native_dsd,
-    jintArray jout_params4, jobjectArray jout_err1) {
+    jint override_alt_setting, jint max_rate_hz, jint dsd_packing_code, jint dop_alignment_code,
+    jintArray jout_params7, jobjectArray jout_err1) {
     if (!jraw_desc) return 0;
     const jsize len = env->GetArrayLength(jraw_desc);
     jbyte* ptr = env->GetByteArrayElements(jraw_desc, nullptr);
@@ -800,7 +846,11 @@ Java_com_aurallis_core_AurallisNative_nativeUsbOpen(
     const bool ok = drv->open(
         usbfs_fd, reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len),
         static_cast<uint32_t>(requested_rate), want_dop == JNI_TRUE, want_native_dsd == JNI_TRUE,
-        params, err);
+        params, err,
+        static_cast<int>(override_alt_setting),
+        static_cast<uint32_t>(std::max(0, static_cast<int>(max_rate_hz))),
+        static_cast<int>(dsd_packing_code),
+        static_cast<int>(dop_alignment_code));
     env->ReleaseByteArrayElements(jraw_desc, ptr, JNI_ABORT);
 
     if (!ok) {
@@ -809,15 +859,20 @@ Java_com_aurallis_core_AurallisNative_nativeUsbOpen(
         }
         return 0;
     }
-    if (jout_params4 && env->GetArrayLength(jout_params4) >= 5) {
-        jint p[5] = {
+    if (jout_params7) {
+        const jsize n = env->GetArrayLength(jout_params7);
+        jint p[7] = {
             static_cast<jint>(params.sample_rate),
             params.subslot_bytes,
             params.has_feedback ? 1 : 0,
             params.is_native_dsd ? 1 : 0,
-            params.bit_resolution
+            params.bit_resolution,
+            params.alt_setting,
+            params.dop_right_justified_24 ? 1 : 0
         };
-        env->SetIntArrayRegion(jout_params4, 0, 5, p);
+        if (n >= 6) {
+            env->SetIntArrayRegion(jout_params7, 0, std::min<jsize>(n, 7), p);
+        }
     }
     return reinterpret_cast<jlong>(drv.release());
 }
@@ -894,10 +949,12 @@ Java_com_aurallis_core_AurallisNative_nativeUsbUnderruns(JNIEnv*, jclass, jlong 
 }
 
 JNIEXPORT void JNICALL
-Java_com_aurallis_core_AurallisNative_nativeUsbGetDiag(JNIEnv* env, jclass, jlong handle, jlongArray jout6) {
+Java_com_aurallis_core_AurallisNative_nativeUsbGetDiag(JNIEnv* env, jclass, jlong handle, jlongArray jout) {
     auto* drv = reinterpret_cast<dsd::Uac2UsbDriver*>(handle);
-    if (!jout6 || env->GetArrayLength(jout6) < 6) return;
-    jlong d[6] = {0, 0, 0, 0, 0, 0};
+    if (!jout) return;
+    const jsize n = env->GetArrayLength(jout);
+    if (n < 6) return;
+    jlong d[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     if (drv) {
         const auto diag = drv->diagnostics();
         d[0] = static_cast<jlong>(diag.ring_underruns);
@@ -906,15 +963,35 @@ Java_com_aurallis_core_AurallisNative_nativeUsbGetDiag(JNIEnv* env, jclass, jlon
         d[3] = static_cast<jlong>(diag.max_io_gap_ms);
         d[4] = static_cast<jlong>(diag.min_inflight_out);
         d[5] = static_cast<jlong>(diag.primed_out_urbs);
+        d[6] = static_cast<jlong>(diag.shallow_underruns);
+        d[7] = static_cast<jlong>(diag.ring_fill_min_ms);
     }
-    env->SetLongArrayRegion(jout6, 0, 6, d);
+    env->SetLongArrayRegion(jout, 0, std::min<jsize>(n, 8), d);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_aurallis_core_AurallisNative_nativeUsbGetLastTelemetryHistory(JNIEnv* env, jclass) {
+    const std::string hist = dsd::Uac2UsbDriver::last_telemetry_history();
+    return env->NewStringUTF(hist.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_aurallis_core_AurallisNative_nativeGetLastQoSStatus(JNIEnv* env, jclass) {
+    const std::string s = dsd::last_qos_status();
+    return env->NewStringUTF(s.empty() ? "(not yet initialized)" : s.c_str());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_aurallis_core_AurallisNative_nativeGetActiveShaperOrder(JNIEnv*, jclass, jlong handle) {
+    auto* eng = reinterpret_cast<AurallisEngine*>(handle);
+    return eng ? static_cast<jint>(eng->active_shaper_order.load(std::memory_order_relaxed)) : 0;
 }
 
 JNIEXPORT void JNICALL
-Java_com_aurallis_core_AurallisNative_nativeUsbClose(JNIEnv*, jclass, jlong handle) {
+Java_com_aurallis_core_AurallisNative_nativeUsbClose(JNIEnv*, jclass, jlong handle, jboolean reattach_kernel) {
     auto* drv = reinterpret_cast<dsd::Uac2UsbDriver*>(handle);
     if (drv) {
-        drv->drain_silence_and_close();
+        drv->drain_silence_and_close(reattach_kernel == JNI_TRUE);
         delete drv;
     }
 }

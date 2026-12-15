@@ -19,7 +19,8 @@ data class TrackItem(
     val smbServerId: String? = null,
     val smbPath: String? = null, // Path relative to share root (backslash or slash normalized)
     val smbFileSize: Long = 0L,
-    val smbCoverPath: String? = null, // Optional folder artwork (cover.jpg/folder.jpg) in same SMB directory
+    val smbCoverPath: String? = null, // Optional folder artwork (cover.jpg/folder.jpg/etc.) in same SMB directory
+    val localCoverUri: String? = null, // Optional folder artwork URI in same local SAF directory
     val sourceId: String = "" // Owning local folder / SMB server / mediastore source id
 ) {
     val isSmb: Boolean
@@ -124,6 +125,12 @@ enum class TargetRateMode(val mult: Int, val label: String) {
     X4(4, "4x (176.4 / 192 kHz) ★Organic"),
     X8(8, "8x (352.8 / 384 kHz) [USB UAC2]"),
     X16(16, "16x (705.6 / 768 kHz) [USB UAC2]")
+}
+
+enum class DsdBaseFamily(val code: Int, val label: String) {
+    AUTO(0, "自動 (音源に合わせる: 44.1k / 48k)"),
+    FIXED_44K(1, "44.1 kHz 系固定 (標準 DSD・互換性優先)"),
+    FIXED_48K(2, "48 kHz 系固定 (48k / 96k 系)")
 }
 
 enum class OrganicTopology(
@@ -232,14 +239,19 @@ data class PreDspSettings(
 data class DspSettings(
     val outputMode: OutputMode = OutputMode.PCM,
     val targetRateMode: TargetRateMode = TargetRateMode.X4,
+    val dsdBaseFamily: DsdBaseFamily = DsdBaseFamily.AUTO,
     val filterName: String = "aura-dpss-gauss-medium",
     val modulatorName: String = "sdm7-balanced",
-    val pcmShaperName: String = "shaper-9",
+    val pcmShaperName: String = "shaper-5",
     val volumeDb: Double = -6.0,
     val maxVolumeDb: Double = -3.0, // Blast protection ceiling (-40.0 .. 0.0 dB)
     val muted: Boolean = false,
     val safeHeadroom: Boolean = true,
     val useDirectUsbDriver: Boolean = true,
+    val firstConnectSafetyVolumeEnabled: Boolean = true,
+    val firstConnectSafetyVolumeDb: Double = -40.0,
+    val usbOverride: UsbManualOverride = UsbManualOverride(),
+    val upnpRendererEnabled: Boolean = false,
     val drawerSwipeEnabled: Boolean = false, // Disabled by default to prevent conflict with edge-back swipe
     val albumGridColumns: Int = 2, // User-adjustable 2..6 columns via pinch zoom or drawer setting
     val organic: OrganicSettings = OrganicSettings(),
@@ -271,17 +283,29 @@ data class PlaybackUiState(
     val peakDbtp: Double = -120.0,
     val grDb: Double = 0.0,
     val firTaps: Int = 0,
+    val activeShaperOrder: Int = 0,
     val usbUnderruns: Long = 0L,
+    val usbShallowUnderruns: Long = 0L,
     val usbIoDrains: Long = 0L,
     val usbIsoErrors: Long = 0L,
     val usbMaxGapMs: Long = 0L,
     val usbMinInFlight: Long = 0L,
     val usbPrimedUrbs: Long = 0L,
+    val usbRingFillMinMs: Long = 0L,
     val errorMessage: String? = null,
     val selfTestReport: String? = null,
     val audioDiagReport: String? = null,
     val usbDacName: String? = null,
+    val usbDacVidPid: String? = null,
+    val usbDacQuirkName: String? = null,
+    val usbDacQuirkNotes: String? = null,
+    val usbDacHasAssignedPeq: Boolean = false,
+    val usbNegotiationSummary: String? = null,
     val usbPermissionGranted: Boolean = false,
+    val safetyNoticeMessage: String? = null,
+    val upnpEnabled: Boolean = false,
+    val upnpEndpoint: String = "",
+    val upnpTrack: UpnpTrackMetadata? = null,
     val savedFolderLabel: String? = null,
     val isScanning: Boolean = false,
     val scanStatusMessage: String? = null,

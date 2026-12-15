@@ -28,6 +28,7 @@ data class DecodedTrackInfo(
 class UnifiedAudioDecoder(private val context: Context) {
     private var pfd: ParcelFileDescriptor? = null
     private var smbSource: SmbBufferedSource? = null
+    private var httpSource: HttpBufferedSource? = null
     private var nativeFileHandle: Long = 0L
 
     private var extractor: MediaExtractor? = null
@@ -98,6 +99,53 @@ class UnifiedAudioDecoder(private val context: Context) {
         }
 
         // Fallback to Android MediaExtractor + MediaCodec via MediaDataSource (MP3, M4A/AAC/ALAC, OGG, OPUS)
+        val ex = MediaExtractor()
+        ex.setDataSource(src)
+        return openMediaExtractorTrack(ex)
+    }
+
+    fun openHttpStream(url: String, protocolInfoHint: String = ""): DecodedTrackInfo {
+        close()
+        val src = HttpBufferedSource(context, url, protocolInfoHint = protocolInfoHint)
+        val totalSize = try {
+            src.open()
+        } catch (t: Throwable) {
+            try { src.close() } catch (_: Throwable) {}
+            throw IllegalStateException("UPnP ストリームを開けませんでした: ${t.message ?: t.javaClass.simpleName}", t)
+        }
+        httpSource = src
+        val ext = src.detectedExtension
+
+        // Try native C++ bit-exact FP64 reader first for FLAC, WAV, AIFF, DSF
+        if (ext in setOf("flac", "wav", "wave", "aif", "aiff", "aifc", "dsf") || ext.isEmpty()) {
+            val streamSize = if (totalSize > 0L) totalSize else Long.MAX_VALUE / 4
+            val h = AurallisNative.nativeFileOpenStream(src, streamSize, ext)
+            if (h != 0L) {
+                val arr = AurallisNative.nativeFileGetInfo(h)
+                if (arr != null && arr.size >= 5) {
+                    nativeFileHandle = h
+                    val codecName = when (arr[4].toInt()) {
+                        1 -> "WAV PCM"
+                        2 -> "WAV Float"
+                        3 -> "AIFF"
+                        4 -> "DSF (Native DSD)"
+                        5 -> "FLAC (Native FP64)"
+                        else -> "Native"
+                    }
+                    info = DecodedTrackInfo(
+                        sampleRate = arr[0].toInt(),
+                        channels = arr[1].toInt(),
+                        bitsPerSample = arr[2].toInt(),
+                        durationSec = arr[3],
+                        codecLabel = codecName
+                    )
+                    return info
+                } else {
+                    AurallisNative.nativeFileClose(h)
+                }
+            }
+        }
+
         val ex = MediaExtractor()
         ex.setDataSource(src)
         return openMediaExtractorTrack(ex)
@@ -365,6 +413,8 @@ class UnifiedAudioDecoder(private val context: Context) {
         extractor = null
         try { smbSource?.close() } catch (_: Throwable) {}
         smbSource = null
+        try { httpSource?.close() } catch (_: Throwable) {}
+        httpSource = null
         try { pfd?.close() } catch (_: Throwable) {}
         pfd = null
         leftoverCount = 0

@@ -1,5 +1,6 @@
 package com.aurallis.core
 
+import android.content.Context
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.animation.AnimatedVisibility
@@ -30,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -553,9 +555,55 @@ fun PeqBandsControlCard(
     onSelectBand: (Int) -> Unit,
     onUpdatePreDsp: (PreDspSettings) -> Unit
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE)
+    }
     val defaultBands = remember { PreDspSettings.defaultPeqBands() }
+    val activeBandCount = remember(pre.bands) { pre.bands.count { it.enabled } }
+    var compactMode by remember(prefs) {
+        mutableStateOf(prefs.getBoolean("peqCompactMode", true))
+    }
 
-    AurallisCard(title = "12バンド FP64 パラメトリック EQ") {
+    AurallisCard(
+        title = "パラメトリック EQ",
+        trailing = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "有効 $activeBandCount/${pre.bands.size}",
+                    color = AurallisColors.TextMuted,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (compactMode) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                        .border(
+                            0.75.dp,
+                            if (compactMode) AurallisColors.Gold else AurallisColors.BorderControl,
+                            RoundedCornerShape(6.dp)
+                        )
+                        .clickable {
+                            val next = !compactMode
+                            compactMode = next
+                            prefs.edit().putBoolean("peqCompactMode", next).apply()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (compactMode) "全バンド表示" else "縮小表示",
+                        color = if (compactMode) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+    ) {
         PeqPresetControls(pre, onUpdatePreDsp)
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -626,10 +674,66 @@ fun PeqBandsControlCard(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // 12 Parametric EQ Bands
+        // In compact mode, show a quick 1..12 band selector strip + ONLY the selected band!
+        if (compactMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                pre.bands.forEachIndexed { bIdx, b ->
+                    val sel = bIdx == selectedBand
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                when {
+                                    sel -> AurallisColors.GoldDarkBg
+                                    b.enabled -> AurallisColors.BgOled
+                                    else -> AurallisColors.BgChassis
+                                }
+                            )
+                            .border(
+                                0.75.dp,
+                                when {
+                                    sel -> AurallisColors.Gold
+                                    b.enabled -> AurallisColors.BorderSubtle
+                                    else -> AurallisColors.BorderSubtle.copy(alpha = 0.45f)
+                                },
+                                RoundedCornerShape(6.dp)
+                            )
+                            .clickable { onSelectBand(bIdx) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${bIdx + 1}",
+                            color = when {
+                                sel -> AurallisColors.GoldBright
+                                b.enabled -> AurallisColors.TextSecondary
+                                else -> AurallisColors.TextMuted.copy(alpha = 0.6f)
+                            },
+                            fontSize = 10.sp,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(7.dp))
+        }
+
+        val visibleIndices = if (compactMode) {
+            listOf(selectedBand.coerceIn(0, (pre.bands.size - 1).coerceAtLeast(0)))
+        } else {
+            pre.bands.indices.toList()
+        }
+
+        // Parametric EQ Bands (all 12 or selected-only in compact mode)
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            pre.bands.forEachIndexed { idx, band ->
-                var expanded by rememberSaveable { mutableStateOf(false) }
+            visibleIndices.forEach { idx ->
+                val band = pre.bands[idx]
+                var expanded by rememberSaveable(idx) { mutableStateOf(false) }
                 val defaultBand = defaultBands.getOrNull(idx) ?: band
                 val freqStep = PeqMath.freqStepForDefault(defaultBand.freqHz)
                 val freqRange = PeqMath.freqRangeForDefault(defaultBand.freqHz, band.freqHz)
@@ -648,7 +752,7 @@ fun PeqBandsControlCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(9.dp))
-                        .background(if (isSel) AurallisColors.BgControl else AurallisColors.BgOled)
+                        .background(if (isSel) AurallisColors.BgOled else AurallisColors.BgControl)
                         .border(
                             0.75.dp,
                             if (isSel) AurallisColors.Gold.copy(alpha = 0.7f) else AurallisColors.BorderSubtle,

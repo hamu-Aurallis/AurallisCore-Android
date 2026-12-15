@@ -1,0 +1,248 @@
+{
+  "schema_version": 1,
+  "source": "Linux ALSA sound/usb/quirks.c & Aurallis Core device verification",
+  "quirks": [
+    {
+      "vid": "0x20b1",
+      "pid": "0x3008",
+      "name": "XMOS UAC2 Reference / Compatible DAC",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "Standard XMOS UAC2 RAW_DATA DSD_U32_BE"
+    },
+    {
+      "vid": "0x20b1",
+      "pid": "0x300a",
+      "name": "iFi Audio (XMOS DSD_U32_BE)",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "iFi ZEN DAC / hip-dac / GO bar / Gryphon family"
+    },
+    {
+      "vid": "0x20b1",
+      "pid": "0x3023",
+      "name": "iFi Audio GO / NEO / ZEN Series",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "ALSA quirks.c XMOS DSD_U32_BE"
+    },
+    {
+      "vid": "0x20b1",
+      "pid": "0x3066",
+      "name": "iFi Audio Micro / Nano / ZEN",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "ALSA quirks.c DSD_U32_BE"
+    },
+    {
+      "vid": "0x152a",
+      "pid": "0x8750",
+      "name": "Topping D90 / E30 / DX3 Pro+ / G5 (Thesycon)",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "Thesycon UAC2 RAW_DATA DSD_U32_BE"
+    },
+    {
+      "vid": "0x152a",
+      "pid": "0x85de",
+      "name": "SMSL / Topping XMOS UAC2 DAC",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "ALSA quirks.c DSD_U32_BE"
+    },
+    {
+      "vid": "0x152a",
+      "pid": "0x85df",
+      "name": "SMSL / Sabaj / Gustard XMOS DAC",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "ALSA quirks.c DSD_U32_BE"
+    },
+    {
+      "vid": "0x2a35",
+      "pid": "0x0011",
+      "name": "RME ADI-2 DAC FS",
+      "dsd_packing": "AUTO",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 768000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "Verified DoP256 (705.6 kHz) & PCM 768 kHz on Aurallis Core"
+    },
+    {
+      "vid": "0x2a35",
+      "pid": "0x0013",
+      "name": "RME ADI-2 Pro FS / 2/4 Pro SE",
+      "dsd_packing": "AUTO",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 768000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "Class-compliant UAC2 DoP256 & PCM 768 kHz"
+    },
+    {
+      "vid": "0x262a",
+      "pid": "0x180a",
+      "name": "Savitech SA9227 / SA9312 (DSD_U32_BE)",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 384000,
+      "notes": "Savitech Bravo-HD UAC2 bridge"
+    },
+    {
+      "vid": "0x262a",
+      "pid": "0x1a0b",
+      "name": "iBasso Macaron (Savitech UAC2)",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 384000,
+      "notes": "Dual CS43131 portable USB DAC; High-Speed UAC2 Async (ep 0x03, fb 0x84)"
+    },
+    {
+      "vid": "0x2972",
+      "pid": "0x0047",
+      "name": "FiiO K5 Pro / Q5s / BTR5 / KA Series",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 384000,
+      "notes": "FiiO XMOS UAC2 DSD_U32_BE"
+    },
+    {
+      "vid": "0x2972",
+      "pid": "0x0052",
+      "name": "FiiO KA13 / KA17 / BTR7 / BTR15 / Q15",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "FiiO UAC2 RAW_DATA DSD_U32_BE"
+    },
+    {
+      "vid": "0x3302",
+      "pid": "0x00b0",
+      "name": "Cayin RU6 / RU7 Portable DAC",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 384000,
+      "notes": "Cayin R-2R / 1-bit portable USB DAC"
+    },
+    {
+      "vid": "0x245f",
+      "pid": "0x0816",
+      "name": "Chord Mojo / Mojo 2 / Hugo 2",
+      "dsd_packing": "AUTO",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 768000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "Chord DACs prefer DoP (up to DoP256 at 705.6 kHz)"
+    },
+    {
+      "vid": "0x054c",
+      "pid": "0x0990",
+      "name": "Sony Walkman / PHA-3 USB DAC",
+      "dsd_packing": "DSD_U32_LE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 384000,
+      "notes": "ALSA quirks.c Sony DSD_U32_LE"
+    },
+    {
+      "vid": "0x16d0",
+      "pid": "0x09dd",
+      "name": "Amanero Combo384 USB Bridge",
+      "dsd_packing": "DSD_U32_LE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 384000,
+      "notes": "ALSA quirks.c Amanero DSD_U32_LE"
+    },
+    {
+      "vid": "0x2616",
+      "pid": "0x0106",
+      "name": "PS Audio / NuWave / DirectStream USB",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 384000,
+      "notes": "ALSA quirks.c DSD_U32_BE"
+    },
+    {
+      "vid": "0x20b1",
+      "pid": "0x2008",
+      "name": "Denafrips / Holo Audio / XMOS U208",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "XMOS U208 Native DSD_U32_BE"
+    },
+    {
+      "vid": "0x20b1",
+      "pid": "0x3086",
+      "name": "Shanling / Hiby / xDuoo XMOS UAC2",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 768000,
+      "notes": "XMOS XU208/XU316 DSD_U32_BE"
+    },
+    {
+      "vid": "0x0403",
+      "pid": "0x6015",
+      "name": "Questyle M15 / M15i (ES9281AC)",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": 4,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 384000,
+      "notes": "Verified on Aurallis Core: PCM 384k, DoP64, Native DSD64/DSD128 on alt=4"
+    },
+    {
+      "vid": "0x2fc6",
+      "pid": "0xf001",
+      "name": "Questyle M15 / M15i / M12i / M18i (UAC2)",
+      "dsd_packing": "DSD_U32_BE",
+      "alt_setting_dsd": null,
+      "dop_alignment": "AUTO",
+      "dop_max_rate_hz": 384000,
+      "max_pcm_rate_hz": 384000,
+      "notes": "Questyle portable dongle DAC (ESS / UAC2)"
+    }
+  ]
+}

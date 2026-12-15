@@ -34,3 +34,9 @@ target_compile_options(aurallis_android PRIVATE
 find_library(log-lib log)
 find_library(aaudio-lib aaudio)
 target_link_libraries(aurallis_android PRIVATE ${log-lib} ${aaudio-lib})
+
+# Android 15+ 16 KB ELF page-size alignment compliance
+target_link_options(aurallis_android PRIVATE
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,-z,common-page-size=16384"
+)
