@@ -14,10 +14,12 @@ import kotlinx.coroutines.launch
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -36,61 +38,138 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /**
- * Exact Obsidian + Anodized Graphite + Champagne Gold palette ported from Aurallis Core Windows (ThemeControls.cs).
+ * Dynamic palette matching Aurallis Core Windows v1.4.0 (theme.hpp):
+ * - Dark Mode : Obsidian + Anodized Graphite + Champagne Gold
+ * - Light Mode: Airy Sky-Mist Frosted-Glass + Luminous Porcelain + Pastel Champagne Gold
  */
 object AurallisColors {
-    val BgChassis = Color(0xFF0B0E13)
-    val BgHeader = Color(0xFF0F131B)
-    val BgCard = Color(0xFF131822)
-    val BgOled = Color(0xFF080B10)
-    val BgControl = Color(0xFF19202E)
-    val BgControlHov = Color(0xFF212A3C)
+    var isLightMode by mutableStateOf(true)
 
-    val BorderSubtle = Color(0xFF242D3E)
-    val BorderControl = Color(0xFF303C52)
-    val BorderOled = Color(0xFF1E2838)
+    val BgChassis: Color get() = if (isLightMode) Color(0xFFF4F8FE) else Color(0xFF0B0E13)
+    val BgHeader: Color get() = if (isLightMode) Color(0xCCFFFFFF) else Color(0xFF0F131B)
+    val BgCard: Color get() = if (isLightMode) Color(0xBDFFFFFF) else Color(0xFF131822)
+    val BgDialog: Color get() = if (isLightMode) Color(0xFAFCFEFF) else Color(0xFF131822)
+    val BgOled: Color get() = if (isLightMode) Color(0xDBFFFFFF) else Color(0xFF080B10)
+    val BgControl: Color get() = if (isLightMode) Color(0xD8FFFFFF) else Color(0xFF19202E)
+    val BgControlHov: Color get() = if (isLightMode) Color(0xF5F4F9FF) else Color(0xFF212A3C)
 
-    val TextPrimary = Color(0xFFEEF2F7)
-    val TextSecondary = Color(0xFF94A2B8)
-    val TextMuted = Color(0xFF5F6E86)
-    val TextDisabled = Color(0xFF546074)
+    val BorderSubtle: Color get() = if (isLightMode) Color(0xC7CAD7EA) else Color(0xFF242D3E)
+    val BorderControl: Color get() = if (isLightMode) Color(0xDBBACAE0) else Color(0xFF303C52)
+    val BorderOled: Color get() = if (isLightMode) Color(0xDBC4D4EA) else Color(0xFF1E2838)
 
-    val Gold = Color(0xFFD4B06C)
-    val GoldBright = Color(0xFFEACC90)
-    val GoldDim = Color(0xFF6C5A38)
-    val GoldDarkBg = Color(0xFF2C2416)
+    val TextPrimary: Color get() = if (isLightMode) Color(0xFF1E283A) else Color(0xFFEEF2F7)
+    val TextSecondary: Color get() = if (isLightMode) Color(0xFF56647C) else Color(0xFF94A2B8)
+    val TextMuted: Color get() = if (isLightMode) Color(0xFF8290A8) else Color(0xFF5F6E86)
+    val TextDisabled: Color get() = if (isLightMode) Color(0xFFA8B2C4) else Color(0xFF546074)
 
-    val Emerald = Color(0xFF34D399)
-    val EmeraldBg = Color(0xFF103027)
-    val EmeraldBorder = Color(0xFF267058)
+    val Gold: Color get() = if (isLightMode) Color(0xFFDAB25C) else Color(0xFFD4B06C)
+    val GoldBright: Color get() = if (isLightMode) Color(0xFFC69A3E) else Color(0xFFEACC90)
+    val GoldDim: Color get() = if (isLightMode) Color(0xFFE8CC8E) else Color(0xFF6C5A38)
+    val GoldDarkBg: Color get() = if (isLightMode) Color(0xEBFFF7E2) else Color(0xFF2C2416)
 
-    val Amber = Color(0xFFEEA24A)
-    val AmberBg = Color(0xFF362210)
-    val AmberBorder = Color(0xFF7C4E22)
+    val Emerald: Color get() = if (isLightMode) Color(0xFF2EAD7F) else Color(0xFF34D399)
+    val EmeraldBg: Color get() = if (isLightMode) Color(0xEBE8FBF4) else Color(0xFF103027)
+    val EmeraldBorder: Color get() = if (isLightMode) Color(0xFF9EE2C8) else Color(0xFF267058)
 
-    val IceBlue = Color(0xFF7AB2F5)
-    val IceBlueBg = Color(0xFF142236)
-    val IceBlueBorder = Color(0xFF304E76)
+    val Amber: Color get() = if (isLightMode) Color(0xFFD98F32) else Color(0xFFEEA24A)
+    val AmberBg: Color get() = if (isLightMode) Color(0xEBFFF6E4) else Color(0xFF362210)
+    val AmberBorder: Color get() = if (isLightMode) Color(0xFFF2C886) else Color(0xFF7C4E22)
 
-    val DangerRed = Color(0xFFEF4444)
+    val IceBlue: Color get() = if (isLightMode) Color(0xFF4B96E8) else Color(0xFF7AB2F5)
+    val IceBlueBg: Color get() = if (isLightMode) Color(0xEBEAF5FF) else Color(0xFF142236)
+    val IceBlueBorder: Color get() = if (isLightMode) Color(0xFFA8D0FA) else Color(0xFF304E76)
+
+    val DangerRed: Color get() = if (isLightMode) Color(0xFFE05259) else Color(0xFFEF4444)
+}
+
+/**
+ * Full-screen luminous pastel sky-mist bokeh backdrop ported directly from Aurallis Core Windows v1.4.0.
+ * In Dark Mode, renders solid Obsidian chassis.
+ */
+@Composable
+fun AurallisBackdrop(modifier: Modifier = Modifier) {
+    val light = AurallisColors.isLightMode
+    Canvas(modifier = modifier) {
+        if (!light) {
+            drawRect(color = AurallisColors.BgChassis)
+            return@Canvas
+        }
+        val w = size.width
+        val h = size.height
+        // Luminous sky-pearl base gradient (morning sky white-blue -> pearl white -> porcelain mist)
+        drawRect(
+            brush = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFFF0F7FF),
+                    0.48f to Color(0xFFFAFCFF),
+                    1.00f to Color(0xFFEEF5FD)
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(w * 0.25f, h)
+            )
+        )
+        fun drawCloud(cx: Float, cy: Float, radius: Float, c0: Color, c1: Color) {
+            if (radius <= 1f) return
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.00f to c0,
+                        0.52f to c1,
+                        1.00f to c1.copy(alpha = 0f)
+                    ),
+                    center = Offset(cx, cy),
+                    radius = radius
+                ),
+                radius = radius,
+                center = Offset(cx, cy)
+            )
+        }
+        val ref = maxOf(w, h)
+        // Clear sky cerulean (upper-left)
+        drawCloud(w * 0.14f, h * 0.14f, ref * 0.56f, Color(0x407AC4FF), Color(0x1A94D2FF))
+        // Sunlit warm champagne-peach (upper-right)
+        drawCloud(w * 0.88f, h * 0.18f, ref * 0.52f, Color(0x3BFFD098), Color(0x16FFE0B6))
+        // Whisper of iris-lavender mist (lower-left)
+        drawCloud(w * 0.20f, h * 0.82f, ref * 0.54f, Color(0x2EBCA8FF), Color(0x12CEC0FF))
+        // Airy aqua-mint sky reflection (lower-right)
+        drawCloud(w * 0.82f, h * 0.84f, ref * 0.54f, Color(0x3376E0D4), Color(0x1296EAE0))
+    }
 }
 
 @Composable
-fun AurallisTheme(content: @Composable () -> Unit) {
-    val scheme = darkColorScheme(
-        primary = AurallisColors.Gold,
-        onPrimary = AurallisColors.BgChassis,
-        secondary = AurallisColors.Amber,
-        onSecondary = AurallisColors.BgChassis,
-        tertiary = AurallisColors.IceBlue,
-        background = AurallisColors.BgChassis,
-        onBackground = AurallisColors.TextPrimary,
-        surface = AurallisColors.BgCard,
-        onSurface = AurallisColors.TextPrimary,
-        surfaceVariant = AurallisColors.BgControl,
-        onSurfaceVariant = AurallisColors.TextSecondary,
-        outline = AurallisColors.BorderSubtle
-    )
+fun AurallisTheme(lightMode: Boolean = false, content: @Composable () -> Unit) {
+    AurallisColors.isLightMode = lightMode
+    val scheme = if (lightMode) {
+        lightColorScheme(
+            primary = AurallisColors.GoldBright,
+            onPrimary = Color.White,
+            secondary = AurallisColors.Amber,
+            onSecondary = Color.White,
+            tertiary = AurallisColors.IceBlue,
+            background = AurallisColors.BgChassis,
+            onBackground = AurallisColors.TextPrimary,
+            surface = AurallisColors.BgDialog,
+            onSurface = AurallisColors.TextPrimary,
+            surfaceVariant = AurallisColors.BgControl,
+            onSurfaceVariant = AurallisColors.TextSecondary,
+            outline = AurallisColors.BorderSubtle
+        )
+    } else {
+        darkColorScheme(
+            primary = AurallisColors.Gold,
+            onPrimary = AurallisColors.BgChassis,
+            secondary = AurallisColors.Amber,
+            onSecondary = AurallisColors.BgChassis,
+            tertiary = AurallisColors.IceBlue,
+            background = AurallisColors.BgChassis,
+            onBackground = AurallisColors.TextPrimary,
+            surface = AurallisColors.BgCard,
+            onSurface = AurallisColors.TextPrimary,
+            surfaceVariant = AurallisColors.BgControl,
+            onSurfaceVariant = AurallisColors.TextSecondary,
+            outline = AurallisColors.BorderSubtle
+        )
+    }
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
@@ -102,12 +181,25 @@ fun AurallisCard(
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val light = AurallisColors.isLightMode
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(AurallisColors.BgCard)
             .border(1.dp, AurallisColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .drawWithContent {
+                drawContent()
+                val pad = 12.dp.toPx()
+                if (size.width > pad * 2f) {
+                    drawLine(
+                        color = if (light) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.045f),
+                        start = Offset(pad, 1.dp.toPx()),
+                        end = Offset(size.width - pad, 1.dp.toPx()),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+            }
             .padding(14.dp)
     ) {
         if (title != null) {
@@ -594,11 +686,12 @@ fun ChevronIcon(up: Boolean, color: Color, strokeWidthDp: Dp = 2.2.dp, modifier:
 
 @Composable
 fun HiResBadge(modifier: Modifier = Modifier) {
+    val light = AurallisColors.isLightMode
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(AurallisColors.BgOled.copy(alpha = 0.88f))
-            .border(0.75.dp, AurallisColors.Gold, RoundedCornerShape(4.dp))
+            .background(if (light) Color.White.copy(alpha = 0.92f) else AurallisColors.BgOled.copy(alpha = 0.88f))
+            .border(0.85.dp, AurallisColors.Gold, RoundedCornerShape(4.dp))
             .padding(horizontal = 5.dp, vertical = 2.dp)
     ) {
         Text(

@@ -53,6 +53,12 @@ struct PreDspConfig {
     double loudness_treble_db = 4.0;  // 0.0 .. 10.0 dB max treble boost at vol_ref - 20 dB (9.5 kHz high-shelf, Q=0.55)
     double loudness_vol_ref_db = -5.0; // -60.0 .. 0.0 dB reference level where loudness boost is 0 dB
 
+    // ITU-R BS.1770-4 / EBU R128 K-Weighted Loudness Normalization (64-bit FP64, peak-safe)
+    bool loudness_norm_enabled = false;
+    int loudness_norm_mode = 0; // 0 = Per-Track constant gain, 1 = Dynamic real-time adaptive
+    double loudness_norm_target_lufs = -14.0; // -23.0 .. -10.0 LUFS
+    double loudness_norm_track_gain_db = 0.0; // Pre-computed constant track gain (-18.0 .. +6.0 dB) for mode 0
+
     double loudness_factor(double volume_db) const {
         if (!loudness_enabled) return 0.0;
         const double drop = loudness_vol_ref_db - volume_db;
@@ -83,6 +89,7 @@ struct PreDspConfig {
     bool is_bypass(double volume_db = -3.0) const {
         return !has_active_peq() && !has_active_conv() &&
                !has_active_loudness(volume_db) &&
+               !loudness_norm_enabled &&
                crossfeed_level <= 0 &&
                !nos_sinc_comp &&
                std::abs(balance_db) <= 1e-6 &&
@@ -97,6 +104,7 @@ struct PreDspConfig {
         };
         if (has_active_peq()) add("PEQ");
         if (has_active_conv()) add("Conv");
+        if (loudness_norm_enabled) add(std::string(loudness_norm_mode == 1 ? "Norm-Dyn " : "Norm-Trk ") + std::to_string(static_cast<int>(std::lround(loudness_norm_target_lufs))) + "LUFS");
         if (loudness_enabled) add(has_active_loudness(volume_db) ? "Loud" : "Loud(0dB)");
         if (crossfeed_level > 0)
             add((crossfeed_mode == 1 ? "XFeed-ITD " : "XFeed ") + std::to_string(crossfeed_level));
@@ -147,6 +155,9 @@ struct PreDspConfig {
                 else if (key == "loudness_bass_db") cfg.loudness_bass_db = std::clamp(std::stod(val), 0.0, 10.0);
                 else if (key == "loudness_treble_db") cfg.loudness_treble_db = std::clamp(std::stod(val), 0.0, 10.0);
                 else if (key == "loudness_vol_ref_db") cfg.loudness_vol_ref_db = std::clamp(std::stod(val), -60.0, 0.0);
+                else if (key == "loudness_norm_enabled") cfg.loudness_norm_enabled = (val == "1" || val == "true");
+                else if (key == "loudness_norm_mode") cfg.loudness_norm_mode = (val == "1" || val == "dynamic") ? 1 : 0;
+                else if (key == "loudness_norm_target_lufs") cfg.loudness_norm_target_lufs = std::clamp(std::stod(val), -23.0, -10.0);
                 else if (key == "band") {
                     // Format: enabled,type,freq,gain,q
                     std::array<std::string, 5> parts{};
@@ -267,6 +278,229 @@ struct Biquad64 {
         z2r = b2 * x.r - a2 * yr;
         return {yl, yr};
     }
+};
+
+// 64-bit FP64 ITU-R BS.1770-4 / EBU R128 K-Weighted Loudness Normalizer.
+// Supports two modes:
+//   Mode 0 (Per-Track): applies a constant track gain (-18 .. +6 dB) with -1.0 dBFS peak safety guard
+//                       (preserves 100% of musical dynamics within a track).
+//   Mode 1 (Dynamic):   measures stereo K-weighted loudness in real time with silence gating (-55 LUFS),
+//                       fast track-start convergence (~1 s), slow steady-state tracking, and -1.0 dBFS peak guard.
+class LoudnessNormalizer64 {
+public:
+    static void design_k_weighting_pair(unsigned fs, Biquad64& out_shelf, Biquad64& out_hp) {
+        const double d_fs = double(std::max(fs, 8000u));
+        // Stage 1: ITU-R BS.1770-4 Pre-Filter High-Shelf (+4.0 dB above ~1682 Hz)
+        {
+            constexpr double db = 3.999843853973347;
+            constexpr double f0 = 1681.974450955533;
+            constexpr double Q = 0.7071752369554196;
+            const double vh = std::pow(10.0, db / 20.0);
+            const double vb = std::pow(vh, 0.4996667741545416);
+            const double k = std::tan(std::numbers::pi * std::min(f0, 0.45 * d_fs) / d_fs);
+            const double k2 = k * k;
+            const double a0 = 1.0 + k / Q + k2;
+            out_shelf = Biquad64{};
+            out_shelf.b0 = (vh + vb * k / Q + k2) / a0;
+            out_shelf.b1 = 2.0 * (k2 - vh) / a0;
+            out_shelf.b2 = (vh - vb * k / Q + k2) / a0;
+            out_shelf.a1 = 2.0 * (k2 - 1.0) / a0;
+            out_shelf.a2 = (1.0 - k / Q + k2) / a0;
+        }
+        // Stage 2: ITU-R BS.1770-4 RLB High-Pass (~38.14 Hz)
+        {
+            constexpr double f0 = 38.13547087602444;
+            constexpr double Q = 0.5003270373238773;
+            const double k = std::tan(std::numbers::pi * std::min(f0, 0.45 * d_fs) / d_fs);
+            const double k2 = k * k;
+            const double a0 = 1.0 + k / Q + k2;
+            out_hp = Biquad64{};
+            out_hp.b0 = 1.0 / a0;
+            out_hp.b1 = -2.0 / a0;
+            out_hp.b2 = 1.0 / a0;
+            out_hp.a1 = 2.0 * (k2 - 1.0) / a0;
+            out_hp.a2 = (1.0 - k / Q + k2) / a0;
+        }
+    }
+
+    void configure(unsigned fs, bool enabled, int mode, double target_lufs, double track_gain_db, bool reset_state) {
+        const bool rate_changed = (fs != rate_);
+        const bool turned_on = (enabled && !enabled_);
+        const int next_mode = (mode == 1) ? 1 : 0;
+        const bool mode_changed = (next_mode != mode_);
+        enabled_ = enabled;
+        mode_ = next_mode;
+        target_lufs_ = std::clamp(target_lufs, -23.0, -10.0);
+        track_gain_db_ = std::clamp(track_gain_db, -18.0, 6.0);
+        track_gain_lin_ = std::pow(10.0, track_gain_db_ / 20.0);
+        if (fs >= 8000 && rate_changed) {
+            rate_ = fs;
+            inv_fs_ = 1.0 / double(fs);
+            design_k_weighting_pair(fs, k_shelf_, k_hp_);
+            alpha_400ms_ = 1.0 - std::exp(-1.0 / (0.400 * double(fs)));
+            alpha_init_down_ = 1.0 - std::exp(-1.0 / (0.220 * double(fs)));
+            alpha_init_up_ = 1.0 - std::exp(-1.0 / (0.450 * double(fs)));
+            alpha_steady_down_ = 1.0 - std::exp(-1.0 / (2.500 * double(fs)));
+            alpha_steady_up_ = 1.0 - std::exp(-1.0 / (5.000 * double(fs)));
+            peak_rel_coeff_ = std::exp(-1.0 / (0.250 * double(fs)));
+            alpha_peak_att_ = 1.0 - std::exp(-1.0 / (0.004 * double(fs)));
+            alpha_fast_down_ = 1.0 - std::exp(-1.0 / (0.080 * double(fs)));
+            alpha_fast_up_ = 1.0 - std::exp(-1.0 / (0.250 * double(fs)));
+            alpha_smooth_down_ = 1.0 - std::exp(-1.0 / (0.350 * double(fs)));
+            alpha_smooth_up_ = 1.0 - std::exp(-1.0 / (0.600 * double(fs)));
+            alpha_bypass_ramp_ = 1.0 - std::exp(-1.0 / (0.035 * double(fs)));
+        }
+        if (reset_state || rate_changed || turned_on || mode_changed) {
+            const double prev_gain = gain_lin_;
+            reset();
+            if (!reset_state && !rate_changed) {
+                // Live toggle or mode change during playback: glide smoothly from previous gain (zero click!)
+                gain_lin_ = prev_gain;
+                last_gain_db_ = 20.0 * std::log10(std::max(gain_lin_, 1e-6));
+            } else if (enabled_ && mode_ == 0) {
+                // Brand-new track start in Per-Track mode: apply exact constant track gain from sample 0!
+                gain_lin_ = track_gain_lin_;
+                desired_lin_ = track_gain_lin_;
+                last_gain_db_ = track_gain_db_;
+            }
+        }
+    }
+
+    void reset() {
+        k_shelf_.z1l = k_shelf_.z2l = k_shelf_.z1r = k_shelf_.z2r = 0.0;
+        k_hp_.z1l = k_hp_.z2l = k_hp_.z1r = k_hp_.z2r = 0.0;
+        short_pwr_ = 0.0;
+        meas_pwr_ = 0.0;
+        peak_env_ = 0.0;
+        active_sec_ = 0.0;
+        has_lock_ = false;
+        desired_lin_ = 1.0;
+        gain_lin_ = 1.0;
+        last_gain_db_ = 0.0;
+        last_lufs_ = -99.0;
+    }
+
+    bool active() const noexcept {
+        return rate_ >= 8000 && (enabled_ || std::abs(gain_lin_ - 1.0) > 1e-4);
+    }
+
+    double applied_gain_db() const noexcept { return last_gain_db_; }
+    double measured_lufs() const noexcept { return last_lufs_; }
+
+    void process_in_place(std::span<Frame> frames) noexcept {
+        if (!active() || frames.empty()) return;
+        // Absolute silence gate threshold: -55.0 LUFS -> 10^((-55.0 + 0.691) / 10.0)
+        constexpr double kGatePower = 3.707660e-6;
+        constexpr double kPeakCeiling = 0.8912509381337456; // -1.0 dBFS
+        constexpr double kMaxBoostDb = 6.0;
+        constexpr double kMaxCutDb = -18.0;
+
+        if (!enabled_) {
+            // Smooth click-free glide back to unity (0 dB) when disabled mid-playback
+            for (auto& f : frames) {
+                gain_lin_ += alpha_bypass_ramp_ * (1.0 - gain_lin_);
+                f.l *= gain_lin_;
+                f.r *= gain_lin_;
+            }
+            if (std::abs(gain_lin_ - 1.0) <= 1e-4) gain_lin_ = 1.0;
+            last_gain_db_ = 20.0 * std::log10(std::max(gain_lin_, 1e-6));
+            return;
+        }
+
+        if (mode_ == 0) {
+            // Per-Track constant gain mode: preserves 100% of musical dynamics with peak safety ceiling!
+            for (auto& f : frames) {
+                const double inst_peak = std::max(std::abs(f.l), std::abs(f.r));
+                if (inst_peak > peak_env_) peak_env_ = inst_peak;
+                else peak_env_ *= peak_rel_coeff_;
+
+                double safe_target = track_gain_lin_;
+                bool peak_limited = false;
+                if (peak_env_ > 1e-6 && peak_env_ * safe_target > kPeakCeiling) {
+                    safe_target = kPeakCeiling / peak_env_;
+                    peak_limited = true;
+                }
+                const double a = peak_limited ? alpha_peak_att_ : alpha_bypass_ramp_;
+                gain_lin_ += a * (safe_target - gain_lin_);
+                f.l *= gain_lin_;
+                f.r *= gain_lin_;
+            }
+            last_gain_db_ = 20.0 * std::log10(std::max(gain_lin_, 1e-6));
+            return;
+        }
+
+        for (auto& f : frames) {
+            const Frame k = k_hp_.process(k_shelf_.process(f));
+            const double p = k.l * k.l + k.r * k.r;
+            short_pwr_ += alpha_400ms_ * (p - short_pwr_);
+
+            if (short_pwr_ > kGatePower) {
+                active_sec_ += inv_fs_;
+                if (!has_lock_) {
+                    meas_pwr_ = short_pwr_;
+                    has_lock_ = true;
+                } else {
+                    const bool rising = (short_pwr_ > meas_pwr_);
+                    const double a = (active_sec_ < 1.2)
+                        ? (rising ? alpha_init_down_ : alpha_init_up_)
+                        : (rising ? alpha_steady_down_ : alpha_steady_up_);
+                    meas_pwr_ += a * (short_pwr_ - meas_pwr_);
+                }
+                const double lufs = -0.691 + 10.0 * std::log10(std::max(meas_pwr_, 1e-12));
+                last_lufs_ = lufs;
+                const double desired_db = std::clamp(target_lufs_ - lufs, kMaxCutDb, kMaxBoostDb);
+                desired_lin_ = std::pow(10.0, desired_db / 20.0);
+            }
+
+            const double inst_peak = std::max(std::abs(f.l), std::abs(f.r));
+            if (inst_peak > peak_env_) peak_env_ = inst_peak;
+            else peak_env_ *= peak_rel_coeff_;
+
+            double safe_target = desired_lin_;
+            bool peak_limited = false;
+            if (peak_env_ > 1e-6 && peak_env_ * safe_target > kPeakCeiling) {
+                safe_target = kPeakCeiling / peak_env_;
+                peak_limited = true;
+            }
+
+            const double alpha_g = (safe_target < gain_lin_)
+                ? (peak_limited ? alpha_peak_att_ : ((active_sec_ < 1.2) ? alpha_fast_down_ : alpha_smooth_down_))
+                : ((active_sec_ < 1.2) ? alpha_fast_up_ : alpha_smooth_up_);
+            gain_lin_ += alpha_g * (safe_target - gain_lin_);
+
+            f.l *= gain_lin_;
+            f.r *= gain_lin_;
+        }
+        last_gain_db_ = 20.0 * std::log10(std::max(gain_lin_, 1e-6));
+    }
+
+private:
+    unsigned rate_ = 0;
+    double inv_fs_ = 0.0;
+    bool enabled_ = false;
+    int mode_ = 0;
+    double target_lufs_ = -14.0;
+    double track_gain_db_ = 0.0;
+    double track_gain_lin_ = 1.0;
+    Biquad64 k_shelf_{};
+    Biquad64 k_hp_{};
+    double alpha_400ms_ = 0.0;
+    double alpha_init_down_ = 0.0, alpha_init_up_ = 0.0;
+    double alpha_steady_down_ = 0.0, alpha_steady_up_ = 0.0;
+    double peak_rel_coeff_ = 0.0;
+    double alpha_peak_att_ = 0.0;
+    double alpha_fast_down_ = 0.0, alpha_fast_up_ = 0.0;
+    double alpha_smooth_down_ = 0.0, alpha_smooth_up_ = 0.0;
+    double alpha_bypass_ramp_ = 0.0;
+    double short_pwr_ = 0.0;
+    double meas_pwr_ = 0.0;
+    double peak_env_ = 0.0;
+    double active_sec_ = 0.0;
+    bool has_lock_ = false;
+    double desired_lin_ = 1.0;
+    double gain_lin_ = 1.0;
+    double last_gain_db_ = 0.0;
+    double last_lufs_ = -99.0;
 };
 
 // Dual-mode 64-bit Crossfeed (Levels 0..10):
@@ -775,6 +1009,7 @@ public:
         rate_ = sample_rate;
         volume_db_ = volume_db;
         if (!rate_) return;
+        loudness_norm_.configure(rate_, cfg_.loudness_norm_enabled, cfg_.loudness_norm_mode, cfg_.loudness_norm_target_lufs, cfg_.loudness_norm_track_gain_db, !smooth_transition);
         auto next = std::make_unique<detail::PreDspInstance>(cfg_, rate_, volume_db_);
         if (!next->conv_error().empty())
             std::cout << "Convolution WAV skipped: " << next->conv_error() << "\n";
@@ -804,19 +1039,28 @@ public:
     }
 
     bool bypass() const {
-        return (!active_ || active_->bypass()) && !outgoing_;
+        return (!active_ || active_->bypass()) && !outgoing_ && !loudness_norm_.active();
     }
 
     std::string summary() const { return cfg_.summary(volume_db_); }
     size_t conv_taps() const { return active_ ? active_->conv_taps() : 0; }
+    double loudness_norm_gain_db() const noexcept { return loudness_norm_.applied_gain_db(); }
+    double loudness_norm_lufs() const noexcept { return loudness_norm_.measured_lufs(); }
 
     std::span<const Frame> process(std::span<const Frame> input) {
         if (input.empty()) return input;
         if (bypass()) return input;
         buf_new_.assign(input.begin(), input.end());
+        // Apply K-weighted loudness normalization BEFORE PEQ / ISO 226 / Crossfeed so user EQ/volume never skews measurement!
+        const bool norm_on = loudness_norm_.active();
+        if (norm_on) {
+            loudness_norm_.process_in_place(buf_new_);
+        }
+        if (outgoing_ && xfade_pos_ < xfade_len_) {
+            buf_old_.assign(buf_new_.begin(), buf_new_.end());
+        }
         if (active_) active_->process(buf_new_);
         if (outgoing_ && xfade_pos_ < xfade_len_) {
-            buf_old_.assign(input.begin(), input.end());
             outgoing_->process(buf_old_);
             for (size_t i = 0; i < buf_new_.size(); ++i) {
                 if (xfade_pos_ < xfade_len_) {
@@ -842,6 +1086,7 @@ private:
     PreDspConfig cfg_;
     unsigned rate_ = 0;
     double volume_db_ = -3.0;
+    detail::LoudnessNormalizer64 loudness_norm_;
     std::unique_ptr<detail::PreDspInstance> active_, outgoing_;
     size_t xfade_pos_ = 0, xfade_len_ = 0;
     std::vector<Frame> buf_new_, buf_old_;

@@ -673,7 +673,7 @@ object SmbClientManager {
 
                 if (audioFiles.isNotEmpty()) {
                     audioFiles.sortBy { it.first.lowercase() }
-                    val idxList = if (dirTrackSample.size <= 220) {
+                    val idxList = if (dirTrackSample.size <= 1500) {
                         dirTrackSample.getOrPut(node.smbDir) { ArrayList() }
                     } else null
                     val curFolder = node.relSegs.lastOrNull() ?: config.shareName
@@ -682,8 +682,8 @@ object SmbClientManager {
                         val ext = fileName.substringAfterLast('.', "").lowercase()
                         val smbPath = if (node.smbDir.isEmpty()) fileName else "${node.smbDir}\\$fileName"
                         val (parsedNum, cleanTitle) = parseTrackNumberAndTitle(fileName)
-                        val initSr = if (ext == "dsf") 88200 else 0
-                        val initBps = if (ext == "dsf") 1 else 0
+                        val initSr = if (ext in AudioHeaderProbe.DSD_EXTS) 88200 else 0
+                        val initBps = if (ext in AudioHeaderProbe.DSD_EXTS) 1 else 0
                         idxList?.add(found.size)
                         found.add(
                             TrackItem(
@@ -722,44 +722,27 @@ object SmbClientManager {
 
             reportProgress(force = true)
 
-            // Fast Hi-Res & FLAC/WAV header probe ONLY for small/medium libraries (<= 200 folders & <= 3000 tracks)
-            // with a strict 6-second wall-clock budget so large 10,000+ track libraries NEVER stall or drop!
-            if (found.size <= 3000 && dirTrackSample.size <= 200) {
-                val probeDeadlineMs = System.currentTimeMillis() + 6000L
-                val probeAll = found.size <= 350
+            // Fast 1-representative-per-folder/ext Hi-Res header probe (FLAC/ID3-FLAC/WAV/AIFF/ALAC)
+            // with a 10-second wall-clock budget so large libraries still detect Hi-Res accurately without stalling!
+            if (dirTrackSample.isNotEmpty()) {
+                val probeDeadlineMs = System.currentTimeMillis() + 10000L
                 var probeFailures = 0
                 outer@ for ((_, indices) in dirTrackSample) {
-                    if (System.currentTimeMillis() >= probeDeadlineMs || probeFailures >= 4) break
-                    if (probeAll) {
-                        for (idx in indices) {
-                            if (System.currentTimeMillis() >= probeDeadlineMs || probeFailures >= 4) break@outer
-                            val t = found[idx]
-                            if (t.extension in setOf("flac", "wav", "wave") && t.smbPath != null) {
-                                val (sr, bps) = probeSmbAudioHeaderFast(activeShare, t.smbPath, t.extension)
-                                if (sr > 0 || bps > 0) {
-                                    found[idx] = t.copy(sampleRate = sr, bitsPerSample = bps)
-                                    probeFailures = 0
-                                } else {
-                                    probeFailures++
-                                }
+                    if (System.currentTimeMillis() >= probeDeadlineMs || probeFailures >= 6) break
+                    val byExt = indices.groupBy { found[it].extension }
+                    for ((ext, extIndices) in byExt) {
+                        if (System.currentTimeMillis() >= probeDeadlineMs || probeFailures >= 6) break@outer
+                        if (ext !in AudioHeaderProbe.PROBABLE_HIRES_EXTS) continue
+                        val rep = found[extIndices.first()]
+                        val path = rep.smbPath ?: continue
+                        val (sr, bps) = probeSmbAudioHeaderFast(activeShare, path, ext)
+                        if (sr > 0 || bps > 0) {
+                            for (idx in extIndices) {
+                                found[idx] = found[idx].copy(sampleRate = sr, bitsPerSample = bps)
                             }
-                        }
-                    } else {
-                        val byExt = indices.groupBy { found[it].extension }
-                        for ((ext, extIndices) in byExt) {
-                            if (System.currentTimeMillis() >= probeDeadlineMs || probeFailures >= 4) break@outer
-                            if (ext !in setOf("flac", "wav", "wave")) continue
-                            val rep = found[extIndices.first()]
-                            val path = rep.smbPath ?: continue
-                            val (sr, bps) = probeSmbAudioHeaderFast(activeShare, path, ext)
-                            if (sr > 0 || bps > 0) {
-                                for (idx in extIndices) {
-                                    found[idx] = found[idx].copy(sampleRate = sr, bitsPerSample = bps)
-                                }
-                                probeFailures = 0
-                            } else {
-                                probeFailures++
-                            }
+                            probeFailures = 0
+                        } else {
+                            probeFailures++
                         }
                     }
                 }
@@ -782,6 +765,8 @@ object SmbClientManager {
     }
 
     private fun probeSmbAudioHeaderFast(share: DiskShare, smbPath: String, ext: String): Pair<Int, Int> {
+        if (ext in AudioHeaderProbe.DSD_EXTS) return 88200 to 1
+        if (ext !in AudioHeaderProbe.PROBABLE_HIRES_EXTS) return 0 to 0
         return try {
             share.openFile(
                 smbPath,
@@ -791,37 +776,92 @@ object SmbClientManager {
                 SMB2CreateDisposition.FILE_OPEN,
                 null
             ).use { f ->
-                val hdr = ByteArray(48)
-                val n = f.read(hdr, 0L, 0, hdr.size)
-                if (n < 26) return 0 to 0
-                if (ext == "flac" && hdr[0] == 'f'.code.toByte() && hdr[1] == 'L'.code.toByte() &&
-                    hdr[2] == 'a'.code.toByte() && hdr[3] == 'C'.code.toByte()
-                ) {
-                    val b18 = hdr[18].toInt() and 0xFF
-                    val b19 = hdr[19].toInt() and 0xFF
-                    val b20 = hdr[20].toInt() and 0xFF
-                    val b21 = hdr[21].toInt() and 0xFF
-                    val sr = (b18 shl 12) or (b19 shl 4) or (b20 ushr 4)
-                    val bps = (((b20 and 0x01) shl 4) or (b21 ushr 4)) + 1
-                    return sr to bps
+                if (ext == "flac") {
+                    val hdr = ByteArray(64)
+                    val n = f.read(hdr, 0L, 0, hdr.size)
+                    if (n < 26) return 0 to 0
+                    val parsed = AudioHeaderProbe.parseHeaderBytes(hdr, n, "flac")
+                    if (parsed.first > 0 || parsed.second > 0) return parsed
+                    // Handle ID3v2-prefixed FLAC over SMB by reading directly at ID3 end offset!
+                    if (hdr[0] == 'I'.code.toByte() && hdr[1] == 'D'.code.toByte() && hdr[2] == '3'.code.toByte()) {
+                        val tagSize = ((hdr[6].toInt() and 0x7F) shl 21) or
+                            ((hdr[7].toInt() and 0x7F) shl 14) or
+                            ((hdr[8].toInt() and 0x7F) shl 7) or
+                            (hdr[9].toInt() and 0x7F)
+                        val footer = if ((hdr[5].toInt() and 0x10) != 0) 10 else 0
+                        val off = 10L + tagSize.toLong() + footer.toLong()
+                        if (off in 10L..(8L * 1024L * 1024L)) {
+                            val flacHdr = ByteArray(32)
+                            val fn = f.read(flacHdr, off, 0, flacHdr.size)
+                            return AudioHeaderProbe.parseHeaderBytes(flacHdr, fn, "flac")
+                        }
+                    }
+                    return 0 to 0
                 }
-                if ((ext == "wav" || ext == "wave") && n >= 36 &&
-                    hdr[0] == 'R'.code.toByte() && hdr[1] == 'I'.code.toByte() &&
-                    hdr[8] == 'W'.code.toByte() && hdr[9] == 'A'.code.toByte() &&
-                    hdr[12] == 'f'.code.toByte() && hdr[13] == 'm'.code.toByte()
-                ) {
-                    val sr = (hdr[24].toInt() and 0xFF) or
-                        ((hdr[25].toInt() and 0xFF) shl 8) or
-                        ((hdr[26].toInt() and 0xFF) shl 16) or
-                        ((hdr[27].toInt() and 0xFF) shl 24)
-                    val bps = (hdr[34].toInt() and 0xFF) or ((hdr[35].toInt() and 0xFF) shl 8)
-                    return sr to bps
+                val readCap = if (ext == "m4a" || ext == "mp4") 16384 else 4096
+                val buf = ByteArray(readCap)
+                var total = 0
+                while (total < readCap) {
+                    val n = f.read(buf, total.toLong(), total, readCap - total)
+                    if (n <= 0) break
+                    total += n
                 }
-                0 to 0
+                AudioHeaderProbe.parseHeaderBytes(buf, total, ext)
             }
         } catch (_: Throwable) {
             0 to 0
         }
+    }
+
+    /**
+     * Batch-probes representative SMB tracks for background Hi-Res badge backfill
+     * using a single reused SMB connection per server.
+     */
+    fun probeSmbHeadersBatch(
+        config: SmbServerConfig,
+        requests: List<Pair<String, String>>, // (smbPath, extLower)
+        budgetMs: Long = 12000L
+    ): Map<String, Pair<Int, Int>> {
+        if (requests.isEmpty()) return emptyMap()
+        val result = HashMap<String, Pair<Int, Int>>(requests.size)
+        val deadline = System.currentTimeMillis() + budgetMs
+        var client: SMBClient? = null
+        var conn: Connection? = null
+        var session: Session? = null
+        var share: DiskShare? = null
+        try {
+            val smbCfg = SmbConfig.builder()
+                .withTimeout(5000, TimeUnit.MILLISECONDS)
+                .withSoTimeout(6000, TimeUnit.MILLISECONDS)
+                .build()
+            client = SMBClient(smbCfg)
+            conn = client.connect(config.host, config.port)
+            val auth = if (config.guest) {
+                AuthenticationContext.guest()
+            } else {
+                AuthenticationContext(config.username, config.password.toCharArray(), config.domain)
+            }
+            session = conn.authenticate(auth)
+            share = session.connectShare(config.shareName) as? DiskShare ?: return emptyMap()
+            var failures = 0
+            for ((path, ext) in requests) {
+                if (System.currentTimeMillis() >= deadline || failures >= 6) break
+                val probed = probeSmbAudioHeaderFast(share, path, ext)
+                if (probed.first > 0 || probed.second > 0) {
+                    result[path] = probed
+                    failures = 0
+                } else {
+                    failures++
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            try { share?.close() } catch (_: Throwable) {}
+            try { session?.close() } catch (_: Throwable) {}
+            try { conn?.close() } catch (_: Throwable) {}
+            try { client?.close() } catch (_: Throwable) {}
+        }
+        return result
     }
 
     // ---- Efficient SMB Artwork Extraction + Local Disk Thumbnail Cache ----

@@ -36,26 +36,42 @@ internal fun PeqButton(
     label: String,
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
+    subtle: Boolean = false,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(7.dp)
+    val bg = when {
+        highlighted -> AurallisColors.GoldDarkBg
+        subtle -> AurallisColors.BgChassis.copy(alpha = 0.45f)
+        else -> AurallisColors.BgControl
+    }
+    val borderColor = when {
+        highlighted -> AurallisColors.Gold
+        subtle -> AurallisColors.BorderSubtle.copy(alpha = 0.72f)
+        else -> AurallisColors.BorderControl
+    }
+    val textColor = when {
+        highlighted -> AurallisColors.GoldBright
+        subtle -> AurallisColors.TextSecondary.copy(alpha = 0.74f)
+        else -> AurallisColors.TextPrimary
+    }
     Box(
         modifier = modifier
             .clip(shape)
-            .background(if (highlighted) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
-            .border(1.dp, if (highlighted) AurallisColors.Gold else AurallisColors.BorderControl, shape)
+            .background(bg)
+            .border(if (subtle) 0.75.dp else 1.dp, borderColor, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = if (subtle) 8.dp else 10.dp, vertical = if (subtle) 4.dp else 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = if (subtle) 11.sp else 12.sp,
+            fontWeight = if (subtle) FontWeight.Normal else FontWeight.SemiBold,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            color = if (highlighted) AurallisColors.GoldBright else AurallisColors.TextPrimary
+            color = textColor
         )
     }
 }
@@ -92,7 +108,8 @@ internal fun PeqPresetControls(pre: PreDspSettings, onUpdate: (PreDspSettings) -
         Spacer(Modifier.weight(1f))
         PeqButton(
             label = "フラット",
-            modifier = Modifier.heightIn(min = 34.dp)
+            subtle = true,
+            modifier = Modifier.heightIn(min = 30.dp)
         ) {
             onUpdate(
                 pre.copy(
@@ -101,10 +118,11 @@ internal fun PeqPresetControls(pre: PreDspSettings, onUpdate: (PreDspSettings) -
                 )
             )
         }
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(5.dp))
         PeqButton(
             label = "値をリセット",
-            modifier = Modifier.heightIn(min = 34.dp)
+            subtle = true,
+            modifier = Modifier.heightIn(min = 30.dp)
         ) {
             onUpdate(pre.copy(peqPreampDb = 0.0, bands = PreDspSettings.defaultPeqBands()))
         }
@@ -209,8 +227,9 @@ private fun MiniEqCurvePreview(
         val plotH = (size.height - padY * 2f).coerceAtLeast(8f)
         val zeroY = padY + plotH * 0.5f
 
+        val zeroCol = if (AurallisColors.isLightMode) Color(0xFFC5D5EA) else Color(0xFF283448)
         drawLine(
-            color = Color(0xFF283448),
+            color = zeroCol,
             start = Offset(padX, zeroY),
             end = Offset(padX + plotW, zeroY),
             strokeWidth = 1f
@@ -268,7 +287,7 @@ internal fun QuickEqDialog(
     val flatBands = remember { PreDspSettings.defaultPeqBands() }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = AurallisColors.BgCard,
+        containerColor = AurallisColors.BgDialog,
         titleContentColor = AurallisColors.GoldBright,
         textContentColor = AurallisColors.TextSecondary,
         title = {
@@ -394,7 +413,7 @@ internal fun PresetDialog(
     if (edit == null) {
         AlertDialog(
             onDismissRequest = onDismiss,
-            containerColor = AurallisColors.BgCard,
+            containerColor = AurallisColors.BgDialog,
             titleContentColor = AurallisColors.GoldBright,
             textContentColor = AurallisColors.TextSecondary,
             title = { Text("マイプリセット", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
@@ -474,7 +493,7 @@ internal fun PresetDialog(
     }
     AlertDialog(
         onDismissRequest = { action = null },
-        containerColor = AurallisColors.BgCard,
+        containerColor = AurallisColors.BgDialog,
         titleContentColor = AurallisColors.GoldBright,
         textContentColor = AurallisColors.TextSecondary,
         title = { Text("プリセット ${index + 1}  •  $verb", fontSize = 17.sp, fontWeight = FontWeight.Bold) },

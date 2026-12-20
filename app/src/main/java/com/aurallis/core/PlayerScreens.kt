@@ -1991,7 +1991,7 @@ fun PlayerLibraryScreen(
     deletePlaylistTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deletePlaylistTarget = null },
-            containerColor = AurallisColors.BgCard,
+            containerColor = AurallisColors.BgDialog,
             title = { Text("プレイリストを削除", color = AurallisColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = { Text("「${target.name}」を削除しますか？", color = AurallisColors.TextSecondary, fontSize = 13.sp) },
             confirmButton = {
@@ -2015,7 +2015,7 @@ fun PlayerLibraryScreen(
     m3uImportReportDialog?.let { report ->
         AlertDialog(
             onDismissRequest = { m3uImportReportDialog = null },
-            containerColor = AurallisColors.BgCard,
+            containerColor = AurallisColors.BgDialog,
             title = {
                 Text(
                     text = "M3U8 読込結果",
@@ -2066,7 +2066,7 @@ fun PlayerLibraryScreen(
     m3uMessageDialog?.let { (title, message) ->
         AlertDialog(
             onDismissRequest = { m3uMessageDialog = null },
-            containerColor = AurallisColors.BgCard,
+            containerColor = AurallisColors.BgDialog,
             title = { Text(title, color = AurallisColors.Amber, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = { Text(message, color = AurallisColors.TextSecondary, fontSize = 12.5.sp) },
             confirmButton = {
@@ -2953,7 +2953,7 @@ private fun AddToPlaylistDialog(
     var newName by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = AurallisColors.BgCard,
+        containerColor = AurallisColors.BgDialog,
         title = {
             Column {
                 Text("プレイリストに追加", color = AurallisColors.GoldBright, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -3029,7 +3029,7 @@ private fun PlaylistNameDialog(
     var name by remember(initialName) { mutableStateOf(initialName) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = AurallisColors.BgCard,
+        containerColor = AurallisColors.BgDialog,
         title = { Text(title, color = AurallisColors.GoldBright, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
         text = {
             OutlinedTextField(
@@ -3202,7 +3202,7 @@ fun MiniPlayerBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF141925))
+            .background(AurallisColors.BgHeader)
             .clickable { onExpand() }
     ) {
         // Luminous Champagne Gold hairline progress bar
@@ -3345,12 +3345,15 @@ fun NowPlayingFullScreen(
         modifier = Modifier
             .fillMaxSize()
             .offset { IntOffset(0, dragOffsetY.coerceAtLeast(0f).roundToInt()) }
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF1A1610),
-                        Color(0xFF0E121A),
-                        AurallisColors.BgChassis
+            .then(
+                if (AurallisColors.isLightMode) Modifier
+                else Modifier.background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF1A1610),
+                            Color(0xFF0E121A),
+                            AurallisColors.BgChassis
+                        )
                     )
                 )
             )
@@ -3384,6 +3387,9 @@ fun NowPlayingFullScreen(
                 )
             }
     ) {
+        if (AurallisColors.isLightMode) {
+            AurallisBackdrop(modifier = Modifier.fillMaxSize())
+        }
         // Ambient Champagne Gold halo behind album artwork
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
@@ -3982,6 +3988,7 @@ private fun NowPlayingArtworkCard(
                 if (pre.peqEnabled) add("PEQ ON (${activePeqBands}B, Pre ${String.format("%+.1f", pre.peqPreampDb)}dB)")
                 if (pre.crossfeedLevel > 0) add("${if (pre.crossfeedMode == 1) "ITD" else "BS2B"} Lv.${pre.crossfeedLevel}")
                 if (pre.loudnessEnabled) add("ISO226")
+                if (pre.loudnessNormEnabled) add("${if (pre.loudnessNormMode == LoudnessNormMode.TRACK) "Norm曲" else "Norm動"} ${pre.loudnessNormTargetLufs.roundToInt()}LUFS")
                 if (pre.nosSincComp) add("NOS補償")
                 if (pre.invertPolarity) add("極性反転")
                 if (abs(pre.balanceDb) > 0.05) add("Bal ${String.format("%+.1f", pre.balanceDb)}dB")

@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -295,15 +296,16 @@ fun PeqResponseGraph(
     }
 
     val logSpan = remember { ln(PeqMath.MAX_FREQ / PeqMath.MIN_FREQ) }
-    val gridPaint = remember {
+    val isLight = AurallisColors.isLightMode
+    val gridPaint = remember(isLight) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = AurallisColors.TextMuted.toArgb()
             typeface = Typeface.MONOSPACE
         }
     }
-    val nodeTextPaint = remember {
+    val nodeTextPaint = remember(isLight) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color(0xFF0A0E14).toArgb()
+            color = (if (isLight) Color.White else Color(0xFF0A0E14)).toArgb()
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
@@ -316,7 +318,8 @@ fun PeqResponseGraph(
             .clip(RoundedCornerShape(10.dp))
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF080C12), AurallisColors.BgOled)
+                    if (isLight) listOf(Color(0xF0FFFFFF), AurallisColors.BgOled)
+                    else listOf(Color(0xFF080C12), AurallisColors.BgOled)
                 )
             )
             .border(1.dp, AurallisColors.BorderOled, RoundedCornerShape(10.dp))
@@ -368,9 +371,9 @@ fun PeqResponseGraph(
             return padT + (norm * plotH).toFloat()
         }
 
-        val minorCol = Color(0xFF141B28)
-        val majorCol = Color(0xFF242E42)
-        val zeroCol = Color(0xFF42526E)
+        val minorCol = if (isLight) Color(0xFFDDE7F5) else Color(0xFF141B28)
+        val majorCol = if (isLight) Color(0xFFC2D3EA) else Color(0xFF242E42)
+        val zeroCol = if (isLight) Color(0xFF96ACC9) else Color(0xFF42526E)
 
         // Logarithmic frequency grid lines
         val decades = doubleArrayOf(10.0, 100.0, 1000.0, 10000.0)
@@ -466,7 +469,7 @@ fun PeqResponseGraph(
             fillPath.lineTo(freqToX(freqs.last()), zeroY)
             fillPath.close()
 
-            val curveCol = if (enabled) AurallisColors.GoldBright else Color(0xFF5C687C)
+            val curveCol = if (enabled) AurallisColors.GoldBright else if (isLight) Color(0xFFA0AEC2) else Color(0xFF5C687C)
             drawPath(
                 path = fillPath,
                 color = curveCol.copy(alpha = if (enabled) 0.16f else 0.08f)
@@ -494,7 +497,7 @@ fun PeqResponseGraph(
                 val isSel = (i == selectedBand)
                 val nr = (if (isSel) 7.5f else 5.8f).dp.toPx()
                 val nodeCol = when {
-                    !enabled -> Color(0xFF3A4454)
+                    !enabled -> if (isLight) Color(0xFFB4C0D2) else Color(0xFF3A4454)
                     isSel -> AurallisColors.IceBlue
                     else -> AurallisColors.Gold
                 }
@@ -516,26 +519,38 @@ fun StepSquareButton(
     text: String,
     enabled: Boolean = true,
     accent: Color = AurallisColors.GoldBright,
+    muted: Boolean = false,
     onClick: () -> Unit
 ) {
+    val bg = when {
+        !enabled -> AurallisColors.BgOled
+        muted -> AurallisColors.BgChassis.copy(alpha = 0.55f)
+        else -> AurallisColors.BgControl
+    }
+    val border = when {
+        !enabled -> AurallisColors.BorderSubtle
+        muted -> AurallisColors.BorderSubtle.copy(alpha = 0.7f)
+        else -> AurallisColors.BorderControl
+    }
+    val fg = when {
+        !enabled -> AurallisColors.TextMuted
+        muted -> AurallisColors.TextSecondary.copy(alpha = 0.78f)
+        else -> accent
+    }
     Box(
         modifier = Modifier
-            .size(width = 30.dp, height = 28.dp)
+            .size(width = if (muted) 26.dp else 30.dp, height = if (muted) 24.dp else 28.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(if (enabled) AurallisColors.BgControl else AurallisColors.BgOled)
-            .border(
-                0.75.dp,
-                if (enabled) AurallisColors.BorderControl else AurallisColors.BorderSubtle,
-                RoundedCornerShape(6.dp)
-            )
+            .background(bg)
+            .border(0.75.dp, border, RoundedCornerShape(6.dp))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            color = if (enabled) accent else AurallisColors.TextMuted,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
+            color = fg,
+            fontSize = if (muted) 13.sp else 14.sp,
+            fontWeight = if (muted) FontWeight.Medium else FontWeight.Bold,
             textAlign = TextAlign.Center
         )
     }
@@ -578,13 +593,14 @@ fun PeqBandsControlCard(
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
+                val light = AurallisColors.isLightMode
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (compactMode) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                        .background(if (light) Color.White.copy(alpha = 0.86f) else Color.White.copy(alpha = 0.08f))
                         .border(
-                            0.75.dp,
-                            if (compactMode) AurallisColors.Gold else AurallisColors.BorderControl,
+                            0.85.dp,
+                            if (light) AurallisColors.BorderControl else Color.White.copy(alpha = 0.36f),
                             RoundedCornerShape(6.dp)
                         )
                         .clickable {
@@ -592,11 +608,11 @@ fun PeqBandsControlCard(
                             compactMode = next
                             prefs.edit().putBoolean("peqCompactMode", next).apply()
                         }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .padding(horizontal = 9.dp, vertical = 3.5.dp)
                 ) {
                     Text(
                         text = if (compactMode) "全バンド表示" else "縮小表示",
-                        color = if (compactMode) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                        color = AurallisColors.TextPrimary,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -605,42 +621,48 @@ fun PeqBandsControlCard(
         }
     ) {
         PeqPresetControls(pre, onUpdatePreDsp)
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        // Preamp Row (0.5 dB step slider + -/+ buttons + Auto Preamp button)
+        // Subdued Preamp Row (visually recessed so the active EQ band controls stand out cleanly)
+        val hasPreamp = abs(pre.peqPreampDb) > 0.01
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .background(AurallisColors.BgOled)
-                .border(0.75.dp, AurallisColors.BorderSubtle, RoundedCornerShape(8.dp))
-                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .background(AurallisColors.BgChassis.copy(alpha = 0.42f))
+                .border(0.6.dp, AurallisColors.BorderSubtle.copy(alpha = 0.58f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("プリアンプ (0.5 dB 刻み)", color = AurallisColors.TextSecondary, fontSize = 11.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("プリアンプ", color = AurallisColors.TextMuted, fontSize = 10.5.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(5.dp))
-                            .background(AurallisColors.GoldDarkBg)
-                            .border(0.75.dp, AurallisColors.GoldDim, RoundedCornerShape(5.dp))
+                            .background(AurallisColors.BgControl.copy(alpha = 0.55f))
+                            .border(0.6.dp, AurallisColors.BorderSubtle.copy(alpha = 0.78f), RoundedCornerShape(5.dp))
                             .clickable {
                                 val auto = PeqMath.computeAutoPreampDb(pre.bands)
                                 onUpdatePreDsp(pre.copy(peqPreampDb = auto))
                             }
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
-                        Text("自動補正", color = AurallisColors.GoldBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "自動補正",
+                            color = AurallisColors.TextSecondary.copy(alpha = 0.85f),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                     Text(
                         text = String.format("%+.1f dB", pre.peqPreampDb),
-                        color = AurallisColors.GoldBright,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
+                        color = if (hasPreamp) AurallisColors.Gold.copy(alpha = 0.82f) else AurallisColors.TextMuted,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (hasPreamp) FontWeight.SemiBold else FontWeight.Normal,
                         fontFamily = FontFamily.Monospace
                     )
                 }
@@ -650,7 +672,7 @@ fun PeqBandsControlCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                StepSquareButton("−") {
+                StepSquareButton("−", muted = true) {
                     val next = PeqMath.snapHalfDb(pre.peqPreampDb - 0.5, -12.0, 6.0)
                     onUpdatePreDsp(pre.copy(peqPreampDb = next))
                 }
@@ -663,16 +685,25 @@ fun PeqBandsControlCard(
                         }
                     },
                     valueRange = -12f..6f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = AurallisColors.TextSecondary.copy(alpha = 0.78f),
+                        activeTrackColor = AurallisColors.TextSecondary.copy(alpha = 0.42f),
+                        inactiveTrackColor = AurallisColors.BorderSubtle.copy(alpha = 0.48f)
+                    ),
                     modifier = Modifier.weight(1f)
                 )
-                StepSquareButton("+") {
+                StepSquareButton("+", muted = true) {
                     val next = PeqMath.snapHalfDb(pre.peqPreampDb + 0.5, -12.0, 6.0)
                     onUpdatePreDsp(pre.copy(peqPreampDb = next))
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        HorizontalDivider(
+            color = AurallisColors.BorderSubtle.copy(alpha = 0.55f),
+            thickness = 0.75.dp,
+            modifier = Modifier.padding(vertical = 9.dp)
+        )
 
         // In compact mode, show a quick 1..12 band selector strip + ONLY the selected band!
         if (compactMode) {
@@ -682,45 +713,61 @@ fun PeqBandsControlCard(
             ) {
                 pre.bands.forEachIndexed { bIdx, b ->
                     val sel = bIdx == selectedBand
+                    val hasGain = b.enabled && abs(b.gainDb) > 0.01
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(28.dp)
+                            .height(30.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(
                                 when {
                                     sel -> AurallisColors.GoldDarkBg
-                                    b.enabled -> AurallisColors.BgOled
-                                    else -> AurallisColors.BgChassis
+                                    b.enabled -> AurallisColors.BgChassis.copy(alpha = 0.75f)
+                                    else -> AurallisColors.BgChassis.copy(alpha = 0.35f)
                                 }
                             )
                             .border(
-                                0.75.dp,
+                                if (sel) 1.dp else 0.65.dp,
                                 when {
                                     sel -> AurallisColors.Gold
-                                    b.enabled -> AurallisColors.BorderSubtle
-                                    else -> AurallisColors.BorderSubtle.copy(alpha = 0.45f)
+                                    hasGain -> AurallisColors.GoldDim.copy(alpha = 0.7f)
+                                    b.enabled -> AurallisColors.BorderSubtle.copy(alpha = 0.7f)
+                                    else -> AurallisColors.BorderSubtle.copy(alpha = 0.35f)
                                 },
                                 RoundedCornerShape(6.dp)
                             )
                             .clickable { onSelectBand(bIdx) },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "${bIdx + 1}",
-                            color = when {
-                                sel -> AurallisColors.GoldBright
-                                b.enabled -> AurallisColors.TextSecondary
-                                else -> AurallisColors.TextMuted.copy(alpha = 0.6f)
-                            },
-                            fontSize = 10.sp,
-                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                            fontFamily = FontFamily.Monospace
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "${bIdx + 1}",
+                                color = when {
+                                    sel -> AurallisColors.GoldBright
+                                    hasGain -> AurallisColors.TextPrimary
+                                    b.enabled -> AurallisColors.TextSecondary.copy(alpha = 0.8f)
+                                    else -> AurallisColors.TextMuted.copy(alpha = 0.55f)
+                                },
+                                fontSize = 10.sp,
+                                fontWeight = if (sel || hasGain) FontWeight.Bold else FontWeight.Medium,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            if (hasGain) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(3.dp)
+                                        .clip(CircleShape)
+                                        .background(if (sel) AurallisColors.GoldBright else AurallisColors.Gold)
+                                )
+                            }
+                        }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(7.dp))
+            Spacer(modifier = Modifier.height(8.dp))
         }
 
         val visibleIndices = if (compactMode) {
@@ -818,7 +865,8 @@ fun PeqBandsControlCard(
                         PeqButton(
                             label = if (expanded) "詳細 ▲" else "詳細 ▼",
                             highlighted = expanded,
-                            modifier = Modifier.heightIn(min = 32.dp)
+                            subtle = !expanded,
+                            modifier = Modifier.heightIn(min = 28.dp)
                         ) {
                             expanded = !expanded
                             onSelectBand(idx)

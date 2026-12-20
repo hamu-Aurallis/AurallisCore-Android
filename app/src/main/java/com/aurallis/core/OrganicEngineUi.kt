@@ -156,7 +156,7 @@ fun AurallisOrganicEngineDeck(
         }
 
         Spacer(modifier = Modifier.height(if (compact) 5.dp else 8.dp))
-        HorizontalDivider(color = Color(0xFF1C2434), thickness = 1.dp)
+        HorizontalDivider(color = AurallisColors.BorderOled, thickness = 1.dp)
 
         if (org.enabled && lowRateBypass) {
             Spacer(modifier = Modifier.height(if (compact) 4.dp else 7.dp))
@@ -268,17 +268,27 @@ private fun OrganicPillToggle(
     primaryAmber: Boolean,
     onClick: () -> Unit
 ) {
-    val fillCol = when {
-        !enabled -> Color(0xFF12161E)
-        checked && primaryAmber -> Color(0xFF382410)
-        checked -> Color(0xFF1E2634)
-        else -> Color(0xFF141A24)
+    val light = AurallisColors.isLightMode
+    val fillCol = if (light) {
+        when {
+            !enabled -> Color(0xB8F0F4FA)
+            checked && primaryAmber -> AurallisColors.AmberBg
+            checked -> AurallisColors.GoldDarkBg
+            else -> Color(0xEBFFFFFF)
+        }
+    } else {
+        when {
+            !enabled -> Color(0xFF12161E)
+            checked && primaryAmber -> Color(0xFF382410)
+            checked -> Color(0xFF1E2634)
+            else -> Color(0xFF141A24)
+        }
     }
     val borderCol = when {
-        !enabled -> Color(0xFF222A38)
+        !enabled -> if (light) AurallisColors.BorderSubtle else Color(0xFF222A38)
         checked && primaryAmber -> AurallisColors.Amber
         checked -> AurallisColors.Gold
-        else -> AurallisColors.BorderSubtle
+        else -> if (light) AurallisColors.BorderControl else AurallisColors.BorderSubtle
     }
     val textCol = when {
         !enabled -> AurallisColors.TextDisabled
@@ -286,10 +296,10 @@ private fun OrganicPillToggle(
         else -> AurallisColors.TextSecondary
     }
     val dotCol = when {
-        !enabled -> Color(0xFF3E4654)
-        checked && primaryAmber -> Color(0xFFFFA842)
+        !enabled -> if (light) Color(0xFFB4C0D2) else Color(0xFF3E4654)
+        checked && primaryAmber -> if (light) AurallisColors.Amber else Color(0xFFFFA842)
         checked -> AurallisColors.Gold
-        else -> Color(0xFF4A566A)
+        else -> if (light) Color(0xFFA2B0C4) else Color(0xFF4A566A)
     }
 
     val shape = RoundedCornerShape(50)
@@ -327,13 +337,14 @@ private fun OrganicTopologySelector(
     onSelect: (OrganicTopology) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val light = AurallisColors.isLightMode
     val shape = RoundedCornerShape(6.dp)
     Box(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(Color(0xFF101620))
+                .background(if (light) Color(0xF2FFFFFF) else Color(0xFF101620))
                 .border(
                     width = 1.dp,
                     color = if (active) AurallisColors.Gold.copy(alpha = 0.85f) else AurallisColors.BorderControl,
@@ -372,7 +383,7 @@ private fun OrganicTopologySelector(
             expanded = expanded,
             onDismissRequest = { expanded = false },
             modifier = Modifier
-                .background(AurallisColors.BgCard)
+                .background(AurallisColors.BgDialog)
                 .border(1.dp, AurallisColors.BorderControl, RoundedCornerShape(8.dp))
         ) {
             OrganicTopology.entries.forEach { topo ->
@@ -498,6 +509,7 @@ private fun OrganicPrecisionSlider(
                     )
                 }
         ) {
+            val light = AurallisColors.isLightMode
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val pad = 8.dp.toPx()
                 val trackStart = pad
@@ -511,7 +523,7 @@ private fun OrganicPrecisionSlider(
                 val swX0 = trackStart + sweetStartFrac * trackW
                 val swX1 = trackStart + sweetEndFrac * trackW
                 drawLine(
-                    color = if (lit) AurallisColors.Emerald.copy(alpha = 0.55f) else Color(0xFF2E4E46),
+                    color = if (lit) AurallisColors.Emerald.copy(alpha = 0.55f) else if (light) Color(0xFFBFD8D0) else Color(0xFF2E4E46),
                     start = Offset(swX0, swY),
                     end = Offset(swX1, swY),
                     strokeWidth = 2.0.dp.toPx(),
@@ -521,7 +533,7 @@ private fun OrganicPrecisionSlider(
                 // 2. Optimal default detent tick
                 val defX = trackStart + defFrac * trackW
                 drawLine(
-                    color = if (lit) AurallisColors.GoldBright else Color(0xFF444E60),
+                    color = if (lit) AurallisColors.GoldBright else if (light) Color(0xFFB0BDD0) else Color(0xFF444E60),
                     start = Offset(defX, swY - 2.2.dp.toPx()),
                     end = Offset(defX, swY + 2.2.dp.toPx()),
                     strokeWidth = 1.4.dp.toPx(),
@@ -530,7 +542,7 @@ private fun OrganicPrecisionSlider(
 
                 // 3. Recessed track
                 drawLine(
-                    color = Color(0xFF181F2C),
+                    color = if (light) Color(0xFFD6E0EE) else Color(0xFF181F2C),
                     start = Offset(trackStart, cy),
                     end = Offset(trackEnd, cy),
                     strokeWidth = trackH,
@@ -550,7 +562,7 @@ private fun OrganicPrecisionSlider(
                         )
                     }
                     val fillCol = when {
-                        !lit -> Color(0xFF404C60)
+                        !lit -> if (light) Color(0xFFAEBBD0) else Color(0xFF404C60)
                         dragging -> AurallisColors.GoldBright
                         else -> AurallisColors.Gold
                     }
@@ -566,13 +578,14 @@ private fun OrganicPrecisionSlider(
                 // 5. Machined circular knob thumb
                 val thumbR = if (dragging) 7.5.dp.toPx() else 6.5.dp.toPx()
                 drawCircle(
-                    color = Color.Black.copy(alpha = 0.55f),
+                    color = Color.Black.copy(alpha = if (light) 0.16f else 0.55f),
                     radius = thumbR + 1.dp.toPx(),
                     center = Offset(activeX, cy + 1.dp.toPx())
                 )
                 drawCircle(
                     brush = Brush.verticalGradient(
-                        listOf(Color(0xFF3E4A60), Color(0xFF141923)),
+                        if (light) listOf(Color(0xFFFFFFFF), Color(0xFFEAF0F8))
+                        else listOf(Color(0xFF3E4A60), Color(0xFF141923)),
                         startY = cy - thumbR,
                         endY = cy + thumbR
                     ),

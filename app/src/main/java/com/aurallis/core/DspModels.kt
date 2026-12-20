@@ -27,7 +27,7 @@ data class TrackItem(
         get() = !smbServerId.isNullOrBlank() && !smbPath.isNullOrBlank()
 
     val isHiRes: Boolean
-        get() = extension.lowercase() == "dsf" ||
+        get() = extension.lowercase() in setOf("dsf", "dff") ||
             sampleRate > 48000 ||
             bitsPerSample >= 24
 
@@ -196,6 +196,11 @@ data class OrganicSettings(
     val voicing: Boolean = true
 )
 
+enum class LoudnessNormMode(val code: Int, val label: String) {
+    TRACK(0, "曲ごと（一定）"),
+    DYNAMIC(1, "動的（リアルタイム）")
+}
+
 data class PeqBandState(
     val enabled: Boolean = true,
     val type: Int = 0, // 0=Peak, 1=LowShelf, 2=HighShelf, 3=LowPass, 4=HighPass
@@ -214,6 +219,9 @@ data class PreDspSettings(
     val loudnessBassDb: Double = 6.0,
     val loudnessTrebleDb: Double = 4.0,
     val loudnessVolRefDb: Double = -5.0,
+    val loudnessNormEnabled: Boolean = false,
+    val loudnessNormMode: LoudnessNormMode = LoudnessNormMode.TRACK,
+    val loudnessNormTargetLufs: Double = -14.0,
     val nosSincComp: Boolean = false,
     val balanceDb: Double = 0.0,
     val invertPolarity: Boolean = false
@@ -254,6 +262,7 @@ data class DspSettings(
     val upnpRendererEnabled: Boolean = false,
     val drawerSwipeEnabled: Boolean = false, // Disabled by default to prevent conflict with edge-back swipe
     val albumGridColumns: Int = 2, // User-adjustable 2..6 columns via pinch zoom or drawer setting
+    val lightMode: Boolean = true, // Airy Sky-Mist Frosted-Glass Light Mode (default from v1.2.0)
     val organic: OrganicSettings = OrganicSettings(),
     val preDsp: PreDspSettings = PreDspSettings()
 )
@@ -282,6 +291,7 @@ data class PlaybackUiState(
     val rtSpeed: Double = 0.0,
     val peakDbtp: Double = -120.0,
     val grDb: Double = 0.0,
+    val loudnessNormGainDb: Double = 0.0,
     val firTaps: Int = 0,
     val activeShaperOrder: Int = 0,
     val usbUnderruns: Long = 0L,

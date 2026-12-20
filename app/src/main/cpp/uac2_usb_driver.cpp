@@ -816,9 +816,9 @@ bool Uac2UsbDriver::open(int usbfs_fd, const uint8_t* raw_desc, size_t desc_len,
     last_fb_hz_.store(double(target_rate), std::memory_order_relaxed);
 
     const size_t frame_bytes = static_cast<size_t>(active_alt_.subslot_bytes * 2);
-    // Adaptive lock-free SPSC ring: 800ms capacity (300-350ms foreground watermark for snappy track switch,
-    // automatically expands on repeated underrun or full 800ms in background for cold-launch app immunity!).
-    ring_ms_ = 800u;
+    // Adaptive lock-free SPSC ring: 2500ms capacity (300-350ms foreground watermark for snappy switching,
+    // expands to full 2500ms in background for DSP/CPU spike immunity during cold app launches & sleep!).
+    ring_ms_ = 2500u;
     const size_t raw_ring = std::max<size_t>(524288, (static_cast<size_t>(target_rate) * ring_ms_ / 1000u) * frame_bytes);
     // Align ring capacity to exact multiple of 2 * frame_bytes (preserves DoP 0x05/0xFA pair alignment on wrap!)
     const size_t ring_align = frame_bytes * 2;
@@ -1022,7 +1022,7 @@ void Uac2UsbDriver::drain_silence_and_close(bool reattach_kernel) {
         } else {
             // DSD / DoP: cleanly drain ALL bytes (including partial final URB tail!) without false UR++
             draining_to_silence_.store(true, std::memory_order_release);
-            const auto drain_ms = static_cast<int64_t>(ring_ms_ + 200u);
+            const auto drain_ms = std::min<int64_t>(static_cast<int64_t>(ring_ms_ + 200u), 1200);
             const auto drain_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(drain_ms);
             while (std::chrono::steady_clock::now() < drain_deadline && !io_error_.load(std::memory_order_acquire)) {
                 const uint64_t wp = ring_write_pos_.load(std::memory_order_acquire);
@@ -1497,9 +1497,9 @@ void Uac2UsbDriver::io_loop() {
         }
         if (pr == 0) {
             if (in_flight_out > 0 &&
-                (std::chrono::steady_clock::now() - last_out_reap) >= std::chrono::milliseconds(2000)) {
-                ULOGE("ISO OUT stall watchdog triggered (poll timeout)! No OUT URB reaped for >= 2000ms (inFlight=%d)", in_flight_out);
-                exit_reason = "STALL_2S";
+                (std::chrono::steady_clock::now() - last_out_reap) >= std::chrono::milliseconds(4500)) {
+                ULOGE("ISO OUT stall watchdog triggered (poll timeout)! No OUT URB reaped for >= 4500ms (inFlight=%d)", in_flight_out);
+                exit_reason = "STALL_4.5S";
                 io_error_.store(true, std::memory_order_release);
                 break;
             }
@@ -1547,6 +1547,9 @@ void Uac2UsbDriver::io_loop() {
 
             if (in_flight_out <= 0) {
                 io_drains_.fetch_add(1, std::memory_order_relaxed);
+                if (params_.is_dop || params_.is_native_dsd) {
+                    need_fade_in_.store(true, std::memory_order_release);
+                }
                 if (now_tick - last_diag_log >= std::chrono::milliseconds(500)) {
                     last_diag_log = now_tick;
                     ULOGE("xHCI ISO OUT ring drained to 0! gap=%.1fms reaped=%d targetQ=%d", gap_ms, batch_out_n, active_target_out);
@@ -1562,11 +1565,11 @@ void Uac2UsbDriver::io_loop() {
 
         const bool is_bg = background_mode_.load(std::memory_order_relaxed);
 
-        // ISO OUT stall watchdog: if xHCI stops reaping OUT URBs for > 2 seconds, abort cleanly instead of deadlocking!
+        // ISO OUT stall watchdog: if xHCI stops reaping OUT URBs for > 4.5 seconds, abort cleanly instead of deadlocking!
         if (batch_out_n == 0 && in_flight_out > 0 &&
-            (now_tick - last_out_reap) >= std::chrono::milliseconds(2000)) {
-            ULOGE("ISO OUT stall watchdog triggered! No OUT URB reaped for >= 2000ms (inFlight=%d)", in_flight_out);
-            exit_reason = "STALL_2S";
+            (now_tick - last_out_reap) >= std::chrono::milliseconds(4500)) {
+            ULOGE("ISO OUT stall watchdog triggered! No OUT URB reaped for >= 4500ms (inFlight=%d)", in_flight_out);
+            exit_reason = "STALL_4.5S";
             io_error_.store(true, std::memory_order_release);
             break;
         }

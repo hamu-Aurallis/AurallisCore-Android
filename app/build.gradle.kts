@@ -22,8 +22,8 @@ android {
         applicationId = "com.aurallis.core"
         minSdk = 28
         targetSdk = 35
-        versionCode = 30
-        versionName = "1.1.0"
+        versionCode = 32
+        versionName = "1.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

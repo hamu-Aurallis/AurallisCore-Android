@@ -69,6 +69,10 @@ object AudioPlaybackEngine {
     private val recentPlaybackTelemetry = ArrayDeque<String>(64)
     @Volatile private var lastPlaybackTelemHeader: String = ""
     @Volatile private var lastActiveShaperOrder: Int = 0
+    @Volatile private var currentTrackLoudness: TrackLoudnessInfo? = null
+    @Volatile private var currentTrackIsStream: Boolean = false
+    @Volatile private var currentTrackKeyForLoudness: String? = null
+    private val hiResBackfillRunning = AtomicBoolean(false)
     private var activeSink: AudioSink? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     @Volatile private var pausedByTransientFocus = false
@@ -212,23 +216,169 @@ object AudioPlaybackEngine {
         override fun close() { AurallisNative.nativeAAudioClose(handle) }
     }
 
+    /**
+     * Ultra-lightweight streaming silent AudioTrack (48kHz stereo 16-bit MODE_STREAM writing
+     * bit-exact zero PCM at 1.0 volume, routed strictly to built-in speaker) kept active while
+     * Direct USB (usbfs) is playing. Registers this UID as an active streaming media player inside
+     * Android AudioFlinger so OEM freezers (e.g. ColorOS Hans) do not 2-second-freeze the process
+     * during cold app launches.
+     */
+    private class AudioFlingerKeepAlive(ctx: Context) {
+        private val appCtx = ctx.applicationContext
+        private var track: AudioTrack? = null
+        private var feedThread: Thread? = null
+        private val running = AtomicBoolean(false)
+        private val paused = AtomicBoolean(false)
+
+        @Synchronized
+        fun start() {
+            if (running.get()) {
+                paused.set(false)
+                try { track?.play() } catch (_: Throwable) {}
+                return
+            }
+            try {
+                val sampleRate = 48000
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(16384)
+                val bufBytes = max(minBuf * 2, sampleRate * 4 / 2) // ~500 ms buffer
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+                val fmt = AudioFormat.Builder()
+                    .setSampleRate(sampleRate)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .build()
+                val t = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(fmt)
+                    .setBufferSizeInBytes(bufBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                if (t.state != AudioTrack.STATE_INITIALIZED) {
+                    DiagnosticLogger.log("QOS", "AudioFlingerKeepAlive failed: AudioTrack uninitialized (state=${t.state})")
+                    try { t.release() } catch (_: Throwable) {}
+                    return
+                }
+                // Route strictly to built-in speaker so Bluetooth / USB routing is never disturbed
+                var routedLabel = "default"
+                try {
+                    val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val spk = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    if (spk != null) {
+                        t.setPreferredDevice(spk)
+                        routedLabel = "speaker(id=${spk.id})"
+                    }
+                } catch (_: Throwable) {}
+                t.setVolume(1.0f) // Bit-exact digital zeros -> -inf dBFS silence, non-muted to AudioService
+                t.play()
+                track = t
+                paused.set(false)
+                running.set(true)
+                val th = Thread({
+                    try { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) } catch (_: Throwable) {}
+                    val zeros = ByteArray(sampleRate * 4 / 5) // 200 ms of pure digital zeros
+                    while (running.get()) {
+                        if (paused.get()) {
+                            try { Thread.sleep(60) } catch (_: InterruptedException) { break }
+                            continue
+                        }
+                        val cur = track ?: break
+                        val n = try {
+                            cur.write(zeros, 0, zeros.size, AudioTrack.WRITE_BLOCKING)
+                        } catch (_: Throwable) {
+                            break
+                        }
+                        if (n < 0) break
+                    }
+                }, "AurallisKeepAlive").apply {
+                    isDaemon = true
+                    start()
+                }
+                feedThread = th
+                DiagnosticLogger.log("QOS", "AudioFlingerKeepAlive active: MODE_STREAM 48kHz stereo silent ($routedLabel)")
+            } catch (t: Throwable) {
+                DiagnosticLogger.log("QOS", "AudioFlingerKeepAlive exception: ${t.javaClass.simpleName}: ${t.message}")
+                Log.w(TAG, "AudioFlingerKeepAlive start skipped: ${t.message}")
+                release()
+            }
+        }
+
+        @Synchronized
+        fun pause() {
+            if (!running.get()) return
+            paused.set(true)
+            try { track?.pause() } catch (_: Throwable) {}
+        }
+
+        @Synchronized
+        fun resume() {
+            if (!running.get()) {
+                start()
+                return
+            }
+            paused.set(false)
+            try {
+                track?.setVolume(1.0f)
+                track?.play()
+            } catch (_: Throwable) {
+                release()
+                start()
+            }
+        }
+
+        @Synchronized
+        fun release() {
+            running.set(false)
+            paused.set(false)
+            val t = track
+            track = null
+            if (t != null) {
+                try { t.pause() } catch (_: Throwable) {}
+                try { t.flush() } catch (_: Throwable) {}
+                try { t.stop() } catch (_: Throwable) {}
+            }
+            val th = feedThread
+            feedThread = null
+            if (th != null) {
+                try { th.interrupt() } catch (_: Throwable) {}
+                try { th.join(250) } catch (_: Throwable) {}
+            }
+            if (t != null) {
+                try { t.release() } catch (_: Throwable) {}
+            }
+        }
+    }
+
     private class DirectUsbSink(
         initialHandle: Long,
-        private val conn: android.hardware.usb.UsbDeviceConnection
+        private val conn: android.hardware.usb.UsbDeviceConnection,
+        ctx: Context
     ) : AudioSink {
         private val rwLock = ReentrantReadWriteLock()
         @Volatile private var handle: Long = initialHandle
+        private val keepAlive = AudioFlingerKeepAlive(ctx)
 
-        override fun start() { /* already started on nativeUsbOpen */ }
+        override fun start() {
+            keepAlive.start()
+        }
         override fun write(data: ByteArray, offset: Int, len: Int): Int = rwLock.read {
             val h = handle
             if (h == 0L) -1 else AurallisNative.nativeUsbWrite(h, data, offset, len)
         }
         override fun pause() = rwLock.read {
+            keepAlive.pause()
             val h = handle
             if (h != 0L) AurallisNative.nativeUsbSetPaused(h, true)
         }
         override fun resume() = rwLock.read {
+            keepAlive.resume()
             val h = handle
             if (h != 0L) AurallisNative.nativeUsbSetPaused(h, false)
         }
@@ -273,6 +423,7 @@ object AudioPlaybackEngine {
             if (h != 0L) AurallisNative.nativeUsbGetDiag(h, out8) else out8.fill(0L)
         }
         private fun closeInternal(reattachKernel: Boolean) {
+            keepAlive.release()
             // Wake any blocked write() before acquiring writeLock
             rwLock.read {
                 val h = handle
@@ -390,6 +541,17 @@ object AudioPlaybackEngine {
         val firstSafetyDb = prefs.getFloat("firstConnectSafetyVolumeDb", -40.0f).toDouble().coerceIn(-60.0, -10.0)
         val drawerSwipe = prefs.getBoolean("drawerSwipeEnabled", false)
         val albumCols = prefs.getInt("albumGridColumns", 2).coerceIn(2, 6)
+        // One-shot v1.2.0 migration: default to Light Mode for both fresh installs and upgrades from v1.1.x,
+        // while preserving any subsequent user choice!
+        val lightMode = if (!prefs.getBoolean("light_mode_v120_migrated", false)) {
+            prefs.edit()
+                .putBoolean("lightMode", true)
+                .putBoolean("light_mode_v120_migrated", true)
+                .apply()
+            true
+        } else {
+            prefs.getBoolean("lightMode", true)
+        }
         val orgEn = prefs.getBoolean("orgEnabled", false)
         val orgTopoId = prefs.getString("orgTopo", OrganicTopology.WARM.id) ?: OrganicTopology.WARM.id
         val orgTopo = OrganicTopology.entries.firstOrNull { it.id == orgTopoId } ?: OrganicTopology.WARM
@@ -428,6 +590,7 @@ object AudioPlaybackEngine {
             firstConnectSafetyVolumeDb = firstSafetyDb,
             drawerSwipeEnabled = drawerSwipe,
             albumGridColumns = albumCols,
+            lightMode = lightMode,
             organic = OrganicSettings(orgEn, orgTopo, orgDrive, orgIron, orgHarm, orgVoicing),
             preDsp = preDsp
         )
@@ -550,6 +713,9 @@ object AudioPlaybackEngine {
                 loudnessBassDb = o.optDouble("loudnessBassDb", 6.0).coerceIn(0.0, 10.0),
                 loudnessTrebleDb = o.optDouble("loudnessTrebleDb", 4.0).coerceIn(0.0, 10.0),
                 loudnessVolRefDb = o.optDouble("loudnessVolRefDb", -5.0).coerceIn(-60.0, 0.0),
+                loudnessNormEnabled = o.optBoolean("loudnessNormEnabled", false),
+                loudnessNormMode = if (o.optInt("loudnessNormMode", 0) == 1) LoudnessNormMode.DYNAMIC else LoudnessNormMode.TRACK,
+                loudnessNormTargetLufs = o.optDouble("loudnessNormTargetLufs", -14.0).coerceIn(-23.0, -10.0),
                 nosSincComp = o.optBoolean("nosSincComp", false),
                 balanceDb = o.optDouble("balanceDb", 0.0).coerceIn(-6.0, 6.0),
                 invertPolarity = o.optBoolean("invertPolarity", false)
@@ -570,6 +736,9 @@ object AudioPlaybackEngine {
             o.put("loudnessBassDb", p.loudnessBassDb)
             o.put("loudnessTrebleDb", p.loudnessTrebleDb)
             o.put("loudnessVolRefDb", p.loudnessVolRefDb)
+            o.put("loudnessNormEnabled", p.loudnessNormEnabled)
+            o.put("loudnessNormMode", p.loudnessNormMode.code)
+            o.put("loudnessNormTargetLufs", p.loudnessNormTargetLufs)
             o.put("nosSincComp", p.nosSincComp)
             o.put("balanceDb", p.balanceDb)
             o.put("invertPolarity", p.invertPolarity)
@@ -1045,6 +1214,7 @@ object AudioPlaybackEngine {
             .putFloat("firstConnectSafetyVolumeDb", s.firstConnectSafetyVolumeDb.toFloat())
             .putBoolean("drawerSwipeEnabled", s.drawerSwipeEnabled)
             .putInt("albumGridColumns", s.albumGridColumns)
+            .putBoolean("lightMode", s.lightMode)
             .putBoolean("orgEnabled", s.organic.enabled)
             .putString("orgTopo", s.organic.topology.id)
             .putFloat("orgDrive", s.organic.drive.toFloat())
@@ -1063,6 +1233,12 @@ object AudioPlaybackEngine {
         val clamped = columns.coerceIn(2, 6)
         if (_settings.value.albumGridColumns == clamped) return
         _settings.update { it.copy(albumGridColumns = clamped) }
+        saveSettings(_settings.value)
+    }
+
+    fun updateLightMode(enabled: Boolean) {
+        if (_settings.value.lightMode == enabled) return
+        _settings.update { it.copy(lightMode = enabled) }
         saveSettings(_settings.value)
     }
 
@@ -1346,7 +1522,7 @@ object AudioPlaybackEngine {
         }, "AurallisAllScan").start()
     }
 
-    private fun rebuildMergedLibrary(clearScan: Boolean = false, error: String? = null) {
+    private fun rebuildMergedLibrary(clearScan: Boolean = false, error: String? = null, triggerHiResBackfill: Boolean = true) {
         val st = _uiState.value
         val enabledFolders = st.localFolders.filter { it.enabled }
         val enabledSmbs = st.smbServers.filter { it.enabled }
@@ -1420,6 +1596,154 @@ object AudioPlaybackEngine {
                 scanStatusMessage = if (clearScan) null else cur.scanStatusMessage,
                 errorMessage = if (error != null) error else if (clearScan) null else cur.errorMessage
             )
+        }
+        if (triggerHiResBackfill && merged.isNotEmpty()) {
+            backfillMissingHiResMetadataAsync()
+        }
+    }
+
+    /**
+     * Background low-priority backfill for cached/large libraries whose albums still have
+     * sampleRate == 0 && bitsPerSample == 0. Probes 1 representative file per (source, folder/album, ext)
+     * across local SAF, MediaStore, and SMB so Hi-Res album badges appear automatically without rescanning!
+     */
+    private fun backfillMissingHiResMetadataAsync() {
+        val ctx = appContext ?: return
+        if (!hiResBackfillRunning.compareAndSet(false, true)) return
+        Thread({
+            try {
+                try { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) } catch (_: Throwable) {}
+                val st = _uiState.value
+                val smbMap = st.smbServers.associateBy { it.id }
+                val sourceIds = sourceTracksCache.keys.toList()
+                var anyChanged = false
+
+                for (srcId in sourceIds) {
+                    val list = sourceTracksCache[srcId] ?: continue
+                    // Group unknown tracks by (folder/album + ext) to probe ONLY 1 representative per group
+                    val groups = LinkedHashMap<String, MutableList<Int>>()
+                    for (i in list.indices) {
+                        val t = list[i]
+                        if (t.sampleRate > 0 || t.bitsPerSample > 0) continue
+                        val ext = t.extension.lowercase()
+                        if (ext in AudioHeaderProbe.DSD_EXTS || ext in AudioHeaderProbe.PROBABLE_HIRES_EXTS) {
+                            val groupKey = "${t.album.ifBlank { t.folderName }}|$ext"
+                            groups.getOrPut(groupKey) { ArrayList() }.add(i)
+                        }
+                    }
+                    if (groups.isEmpty()) continue
+
+                    val mutable = list.toMutableList()
+                    var srcChanged = false
+                    val isSmbSrc = smbMap.containsKey(srcId)
+
+                    if (isSmbSrc) {
+                        val srv = smbMap[srcId] ?: continue
+                        val reqs = ArrayList<Pair<String, String>>()
+                        val pathToGroup = HashMap<String, List<Int>>()
+                        for ((_, idxs) in groups) {
+                            val rep = mutable[idxs.first()]
+                            val ext = rep.extension.lowercase()
+                            if (ext in AudioHeaderProbe.DSD_EXTS) {
+                                for (idx in idxs) {
+                                    mutable[idx] = mutable[idx].copy(sampleRate = 88200, bitsPerSample = 1)
+                                }
+                                srcChanged = true
+                            } else if (!rep.smbPath.isNullOrBlank()) {
+                                reqs.add(rep.smbPath to ext)
+                                pathToGroup[rep.smbPath] = idxs
+                            }
+                        }
+                        if (reqs.isNotEmpty()) {
+                            val probed = SmbClientManager.probeSmbHeadersBatch(srv, reqs, budgetMs = 15000L)
+                            for ((path, pair) in probed) {
+                                val (sr, bps) = pair
+                                if (sr > 0 || bps > 0) {
+                                    pathToGroup[path]?.forEach { idx ->
+                                        mutable[idx] = mutable[idx].copy(sampleRate = sr, bitsPerSample = bps)
+                                    }
+                                    srcChanged = true
+                                }
+                            }
+                        }
+                    } else {
+                        val deadline = System.currentTimeMillis() + 15000L
+                        for ((_, idxs) in groups) {
+                            if (System.currentTimeMillis() >= deadline) break
+                            val rep = mutable[idxs.first()]
+                            val ext = rep.extension.lowercase()
+                            val (sr, bps) = AudioHeaderProbe.probeUri(ctx, rep.uri, ext)
+                            if (sr > 0 || bps > 0) {
+                                for (idx in idxs) {
+                                    mutable[idx] = mutable[idx].copy(sampleRate = sr, bitsPerSample = bps)
+                                }
+                                srcChanged = true
+                            }
+                        }
+                    }
+
+                    if (srcChanged) {
+                        sourceTracksCache[srcId] = mutable
+                        if (srcId != MEDIA_STORE_SOURCE_ID) {
+                            SmbClientManager.saveTrackIndexCache(ctx, srcId, mutable)
+                        }
+                        anyChanged = true
+                    }
+                }
+
+                if (anyChanged) {
+                    rebuildMergedLibrary(triggerHiResBackfill = false)
+                }
+            } catch (_: Throwable) {
+            } finally {
+                hiResBackfillRunning.set(false)
+            }
+        }, "AurallisHiResProbe").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun backfillPlayedTrackFormat(track: TrackItem, sampleRate: Int, bitsPerSample: Int) {
+        if (sampleRate <= 0 && bitsPerSample <= 0) return
+        if (track.sampleRate > 0 && track.bitsPerSample > 0) return
+        val srcId = track.sourceId
+        val key = track.stableKey
+        if (srcId.isNotBlank()) {
+            val list = sourceTracksCache[srcId]
+            if (list != null) {
+                var changed = false
+                val updated = list.map { t ->
+                    if (t.stableKey == key && (t.sampleRate <= 0 || t.bitsPerSample <= 0)) {
+                        changed = true
+                        t.copy(
+                            sampleRate = if (t.sampleRate > 0) t.sampleRate else sampleRate,
+                            bitsPerSample = if (t.bitsPerSample > 0) t.bitsPerSample else bitsPerSample
+                        )
+                    } else t
+                }
+                if (changed) {
+                    sourceTracksCache[srcId] = updated
+                    appContext?.let { ctx ->
+                        if (srcId != MEDIA_STORE_SOURCE_ID) {
+                            Thread({ SmbClientManager.saveTrackIndexCache(ctx, srcId, updated) }, "AurallisCacheSave").start()
+                        }
+                    }
+                }
+            }
+        }
+        _uiState.update { st ->
+            var touched = false
+            val nextTracks = st.tracks.map { t ->
+                if (t.stableKey == key && (t.sampleRate <= 0 || t.bitsPerSample <= 0)) {
+                    touched = true
+                    t.copy(
+                        sampleRate = if (t.sampleRate > 0) t.sampleRate else sampleRate,
+                        bitsPerSample = if (t.bitsPerSample > 0) t.bitsPerSample else bitsPerSample
+                    )
+                } else t
+            }
+            if (touched) st.copy(tracks = nextTracks) else st
         }
     }
 
@@ -1909,12 +2233,14 @@ object AudioPlaybackEngine {
 
                         val sink = activeSink
                         if (sink != null) sink.getDiagnostics(usbDiag) else usbDiag.fill(0L)
+                        val normGainDb = AurallisNative.nativeGetLoudnessNormGainDb(h)
                         _uiState.update {
                             it.copy(
                                 positionSec = currentTrackPosSec.get(),
                                 rtSpeed = displayedRtSpeed,
                                 peakDbtp = stats[1],
                                 grDb = stats[2],
+                                loudnessNormGainDb = normGainDb,
                                 firTaps = stats[3].toInt(),
                                 activeShaperOrder = lastActiveShaperOrder,
                                 usbUnderruns = usbDiag[0],
@@ -1995,8 +2321,13 @@ object AudioPlaybackEngine {
             sb.appendLine("  Volume=${cfg.volumeDb}dB MaxVol=${cfg.maxVolumeDb}dB Muted=${cfg.muted} SafeHeadroom=${cfg.safeHeadroom}")
             sb.appendLine("  FirstConnectSafetyVol=${cfg.firstConnectSafetyVolumeEnabled} (${cfg.firstConnectSafetyVolumeDb}dB)")
             sb.appendLine("  Organic=${cfg.organic.enabled} (${cfg.organic.topology.id} D=${cfg.organic.drive.toInt()} I=${cfg.organic.iron.toInt()} H=${cfg.organic.harmonic.toInt()} V=${cfg.organic.voicing})")
-            sb.appendLine("  PEQ=${cfg.preDsp.peqEnabled} Preamp=${cfg.preDsp.peqPreampDb}dB Crossfeed=${cfg.preDsp.crossfeedMode}/${cfg.preDsp.crossfeedLevel} Loudness=${cfg.preDsp.loudnessEnabled} NOS=${cfg.preDsp.nosSincComp}")
+            sb.appendLine("  PEQ=${cfg.preDsp.peqEnabled} Preamp=${cfg.preDsp.peqPreampDb}dB Crossfeed=${cfg.preDsp.crossfeedMode}/${cfg.preDsp.crossfeedLevel} Loudness=${cfg.preDsp.loudnessEnabled} LoudnessNorm=${cfg.preDsp.loudnessNormEnabled}(${cfg.preDsp.loudnessNormMode}/${cfg.preDsp.loudnessNormTargetLufs.roundToInt()}LUFS) NOS=${cfg.preDsp.nosSincComp}")
             sb.appendLine("  UPnP=${st.upnpEnabled} Endpoint=${st.upnpEndpoint.ifBlank { "-" }}")
+            val battIgnored = try {
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                pm.isIgnoringBatteryOptimizations(ctx.packageName)
+            } catch (_: Throwable) { false }
+            sb.appendLine("  BatteryOptIgnored=$battIgnored")
             sb.appendLine("  RealtimeQoS=${AurallisNative.nativeGetLastQoSStatus()}")
             if (liveUsbSnapshot != null) {
                 sb.appendLine("  PreStopUSB=$liveUsbSnapshot")
@@ -2201,7 +2532,7 @@ object AudioPlaybackEngine {
             "front.jpg", "front.jpeg", "front.png", "jacket.jpg", "jacket.png",
             "album.jpg", "album.png", "artwork.jpg", "artwork.png"
         )
-        val probeDeadlineMs = System.currentTimeMillis() + 6000L
+        val probeDeadlineMs = System.currentTimeMillis() + 15000L
         var lastProgMs = 0L
 
         data class Node(val dir: DocumentFile, val depth: Int, val relSegs: List<String>)
@@ -2250,15 +2581,23 @@ object AudioPlaybackEngine {
             val folderCoverStr = bestCoverUri?.toString()
             val curFolder = node.relSegs.lastOrNull() ?: rootName
             val parentFolder = if (node.relSegs.size >= 2) node.relSegs[node.relSegs.size - 2] else ""
+            // Probe 1 representative file per extension in this folder (10x faster, covers huge libraries!)
+            val probedByExt = HashMap<String, Pair<Int, Int>>()
             for ((f, name) in audioFiles) {
                 val ext = name.substringAfterLast('.', "").lowercase()
                 val fallbackTitle = name.substringBeforeLast('.')
-                val (sr, bps) = if (ext == "dsf") {
-                    88200 to 1
-                } else if (found.size < 2500 && System.currentTimeMillis() < probeDeadlineMs) {
-                    probeAudioHeaderFast(context, f.uri, ext)
-                } else {
-                    0 to 0
+                val (sr, bps) = when {
+                    ext in AudioHeaderProbe.DSD_EXTS -> 88200 to 1
+                    ext in AudioHeaderProbe.PROBABLE_HIRES_EXTS -> {
+                        probedByExt.getOrPut(ext) {
+                            if (System.currentTimeMillis() < probeDeadlineMs) {
+                                probeAudioHeaderFast(context, f.uri, ext)
+                            } else {
+                                0 to 0
+                            }
+                        }
+                    }
+                    else -> 0 to 0
                 }
                 found.add(
                     TrackItem(
@@ -2293,7 +2632,8 @@ object AudioPlaybackEngine {
 
     private fun queryMediaStoreTracks(context: Context): List<TrackItem> {
         val found = ArrayList<TrackItem>(1024)
-        val probeDeadlineMs = System.currentTimeMillis() + 6000L
+        val probeDeadlineMs = System.currentTimeMillis() + 15000L
+        val probedByAlbumExt = HashMap<String, Pair<Int, Int>>()
         val projection = buildList {
             add(MediaStore.Audio.Media._ID)
             add(MediaStore.Audio.Media.TITLE)
@@ -2346,12 +2686,19 @@ object AudioPlaybackEngine {
                 val relSegs = relStr.split('/').map { it.trim() }.filter { it.isNotEmpty() }
                     .ifEmpty { if (folder.isNotBlank()) listOf(folder) else emptyList() }
                 val ext = fileName.substringAfterLast('.', "").lowercase()
-                val (sr, bps) = if (ext == "dsf") {
-                    88200 to 1
-                } else if (found.size < 2500 && System.currentTimeMillis() < probeDeadlineMs) {
-                    probeAudioHeaderFast(context, contentUri, ext)
-                } else {
-                    0 to 0
+                val (sr, bps) = when {
+                    ext in AudioHeaderProbe.DSD_EXTS -> 88200 to 1
+                    ext in AudioHeaderProbe.PROBABLE_HIRES_EXTS -> {
+                        val aKey = "${album.ifBlank { folder }}|$ext"
+                        probedByAlbumExt.getOrPut(aKey) {
+                            if (System.currentTimeMillis() < probeDeadlineMs) {
+                                probeAudioHeaderFast(context, contentUri, ext)
+                            } else {
+                                0 to 0
+                            }
+                        }
+                    }
+                    else -> 0 to 0
                 }
                 found.add(
                     TrackItem(
@@ -2404,41 +2751,7 @@ object AudioPlaybackEngine {
     }
 
     private fun probeAudioHeaderFast(context: Context, uri: Uri, ext: String): Pair<Int, Int> {
-        if (ext == "dsf") return 88200 to 1
-        if (ext !in setOf("flac", "wav", "wave")) return 0 to 0
-        return try {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val hdr = ByteArray(48)
-                val n = stream.read(hdr)
-                if (n < 26) return 0 to 0
-                if (ext == "flac" && hdr[0] == 'f'.code.toByte() && hdr[1] == 'L'.code.toByte() &&
-                    hdr[2] == 'a'.code.toByte() && hdr[3] == 'C'.code.toByte()
-                ) {
-                    val b18 = hdr[18].toInt() and 0xFF
-                    val b19 = hdr[19].toInt() and 0xFF
-                    val b20 = hdr[20].toInt() and 0xFF
-                    val b21 = hdr[21].toInt() and 0xFF
-                    val sr = (b18 shl 12) or (b19 shl 4) or (b20 ushr 4)
-                    val bps = (((b20 and 0x01) shl 4) or (b21 ushr 4)) + 1
-                    return sr to bps
-                }
-                if ((ext == "wav" || ext == "wave") && n >= 36 &&
-                    hdr[0] == 'R'.code.toByte() && hdr[1] == 'I'.code.toByte() &&
-                    hdr[8] == 'W'.code.toByte() && hdr[9] == 'A'.code.toByte() &&
-                    hdr[12] == 'f'.code.toByte() && hdr[13] == 'm'.code.toByte()
-                ) {
-                    val sr = (hdr[24].toInt() and 0xFF) or
-                        ((hdr[25].toInt() and 0xFF) shl 8) or
-                        ((hdr[26].toInt() and 0xFF) shl 16) or
-                        ((hdr[27].toInt() and 0xFF) shl 24)
-                    val bps = (hdr[34].toInt() and 0xFF) or ((hdr[35].toInt() and 0xFF) shl 8)
-                    return sr to bps
-                }
-                0 to 0
-            } ?: (0 to 0)
-        } catch (_: Throwable) {
-            0 to 0
-        }
+        return AudioHeaderProbe.probeUri(context, uri, ext)
     }
 
     private fun queryDisplayName(context: Context, uri: Uri): String {
@@ -2503,12 +2816,44 @@ object AudioPlaybackEngine {
     fun updatePreDsp(preDsp: PreDspSettings) {
         _settings.update { it.copy(preDsp = preDsp) }
         savePreDsp(preDsp)
+        // If user enabled Per-Track mode mid-playback and we haven't analyzed the current track yet, analyze asynchronously!
+        if (preDsp.loudnessNormEnabled && preDsp.loudnessNormMode == LoudnessNormMode.TRACK &&
+            !currentTrackIsStream && currentTrackLoudness == null
+        ) {
+            val st = _uiState.value
+            val curTrack = if (st.isPlaying && !st.upnpEnabled) st.tracks.getOrNull(st.currentIndex) else null
+            val ctx = appContext
+            if (curTrack != null && ctx != null) {
+                val trackKey = curTrack.stableKey
+                Thread({
+                    val measured = TrackLoudnessAnalyzer.analyzeTrack(ctx, curTrack)
+                    if (measured != null && currentTrackKeyForLoudness == trackKey) {
+                        currentTrackLoudness = measured
+                        pushLivePreDsp(_settings.value.preDsp)
+                    }
+                }, "AurallisTrackNorm").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }
         pushLivePreDsp(preDsp)
     }
 
     private fun pushLivePreDsp(p: PreDspSettings) {
         if (nativeHandle == 0L) return
         val n = p.bands.size
+        val trackInfo = currentTrackLoudness
+        val effectiveNormMode = when {
+            p.loudnessNormMode == LoudnessNormMode.DYNAMIC -> 1
+            currentTrackIsStream -> 1 // UPnP live streams cannot be pre-scanned -> graceful dynamic fallback
+            else -> 0
+        }
+        val trackGainDb = if (effectiveNormMode == 0 && trackInfo != null) {
+            TrackLoudnessAnalyzer.computeTrackGainDb(trackInfo, p.loudnessNormTargetLufs)
+        } else {
+            0.0
+        }
         AurallisNative.nativeSetPreDsp(
             nativeHandle,
             p.peqEnabled,
@@ -2524,6 +2869,10 @@ object AudioPlaybackEngine {
             p.loudnessBassDb,
             p.loudnessTrebleDb,
             p.loudnessVolRefDb,
+            p.loudnessNormEnabled,
+            effectiveNormMode,
+            p.loudnessNormTargetLufs,
+            trackGainDb,
             p.nosSincComp,
             p.balanceDb,
             p.invertPolarity
@@ -3149,7 +3498,7 @@ object AudioPlaybackEngine {
                             _uiState.update { it.copy(usbNegotiationSummary = summary) }
                             DiagnosticLogger.log("USB", "Direct UAC2 opened: ${dacCandidate.displayName} (${dacCandidate.vidPid}) -> $summary")
                             return OpenedOutput(
-                                sink = DirectUsbSink(h, conn),
+                                sink = DirectUsbSink(h, conn, ctx),
                                 actualRate = actualUsbRate,
                                 nativeFormatCode = nativeFmt,
                                 encodingLabel = encLabel,
@@ -3327,7 +3676,7 @@ object AudioPlaybackEngine {
             } catch (_: Throwable) {
                 0
             }
-            val targetBuf = max(minBuf * 2, (rate / 8) * bytesPerFrame)
+            val targetBuf = max(minBuf * 3, (rate / 4) * bytesPerFrame)
             val format = AudioFormat.Builder()
                 .setSampleRate(rate)
                 .setEncoding(encoding)
@@ -3398,12 +3747,31 @@ object AudioPlaybackEngine {
                 track != null -> decoder.openTrack(track)
                 else -> throw IllegalStateException("再生ソースがありません")
             }
+            if (track != null && upnpMeta == null) {
+                backfillPlayedTrackFormat(track, info.sampleRate, info.bitsPerSample)
+            }
             val cfg = _settings.value
+            // Prepare per-track loudness before configuring DSP so sample 0 starts at exact constant track gain!
+            if (track != null && upnpMeta == null) {
+                currentTrackIsStream = false
+                currentTrackKeyForLoudness = track.stableKey
+                currentTrackLoudness = if (cfg.preDsp.loudnessNormEnabled && cfg.preDsp.loudnessNormMode == LoudnessNormMode.TRACK) {
+                    TrackLoudnessAnalyzer.analyzeTrack(ctx, track)
+                } else {
+                    TrackLoudnessAnalyzer.getCached(ctx, track.stableKey)
+                }
+            } else {
+                currentTrackIsStream = true
+                currentTrackKeyForLoudness = null
+                currentTrackLoudness = null
+            }
             var out = openBestAudioTrack(ctx, info.sampleRate, cfg)
             opened = out
             activeSink = out.sink
             out.sink.setBackgroundMode(!appInForeground.get())
 
+            // Push Pre-DSP config BEFORE nativeConfigure so Per-Track constant gain initializes cleanly at sample 0!
+            pushLivePreDsp(cfg.preDsp)
             val actualOutRate = AurallisNative.nativeConfigure(
                 nativeHandle,
                 info.sampleRate,
@@ -3439,9 +3807,9 @@ object AudioPlaybackEngine {
                 currentTrackPosSec.set(seekSec)
             }
 
-            // Dedicated producer thread + ~500ms bounded stereo float ring buffer to isolate SAF/SMB/HTTP I/O jitter
+            // Dedicated producer thread + ~1000ms bounded stereo float ring buffer to isolate SAF/SMB/HTTP I/O jitter
             val chunkFrames = 1024
-            val ringCapFrames = max(24576, info.sampleRate / 2)
+            val ringCapFrames = max(44100, info.sampleRate)
             val dRing = DecodeRingBuffer(ringCapFrames)
             decodeRing = dRing
             val decodeSeekTarget = AtomicReference<Double?>(null)

@@ -69,6 +69,10 @@ object AurallisNative {
         loudnessBass: Double,
         loudnessTreble: Double,
         loudnessVolRef: Double,
+        loudnessNormEnabled: Boolean,
+        loudnessNormMode: Int,
+        loudnessNormTargetLufs: Double,
+        loudnessNormTrackGainDb: Double,
         nosComp: Boolean,
         balanceDb: Double,
         invertPolarity: Boolean
@@ -84,6 +88,7 @@ object AurallisNative {
 
     external fun nativeSetForeground(handle: Long, foreground: Boolean)
     external fun nativeGetWorkerTid(handle: Long): Int
+    external fun nativeGetLoudnessNormGainDb(handle: Long): Double
     external fun nativeGetActiveShaperOrder(handle: Long): Int
     external fun nativeGetLastQoSStatus(): String
 
@@ -100,6 +105,8 @@ object AurallisNative {
     external fun nativeFileReadFloat(fileHandle: Long, outInterleaved: FloatArray, maxFrames: Int): Int
     external fun nativeFileSeek(fileHandle: Long, seconds: Double)
     external fun nativeFileClose(fileHandle: Long)
+    external fun nativeAnalyzeFileLoudness(fd: Int, extLower: String, budgetMs: Int): DoubleArray?
+    external fun nativeAnalyzeStreamLoudness(source: Any, totalSize: Long, extLower: String, budgetMs: Int): DoubleArray?
 
     // Native NDK AAudio high-rate output & probe
     external fun nativeAAudioOpen(sampleRate: Int, formatCode: Int, exclusive: Boolean, deviceId: Int): Long

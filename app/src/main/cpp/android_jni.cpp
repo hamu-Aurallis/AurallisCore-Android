@@ -101,6 +101,7 @@ struct AurallisEngine {
     std::atomic<double> last_rt_speed{0.0};
     std::atomic<double> last_peak_dbtp{-120.0};
     std::atomic<double> last_gr_db{0.0};
+    std::atomic<double> last_norm_gain_db{0.0};
     std::atomic<unsigned> active_fir_taps{0};
     std::atomic<unsigned> active_shaper_order{0};
     std::atomic<bool> app_foreground{true};
@@ -209,6 +210,7 @@ struct AurallisEngine {
         }
 
         const auto post_pre = pre_dsp.process(in_frames);
+        last_norm_gain_db.store(pre_dsp.loudness_norm_gain_db(), std::memory_order_relaxed);
         if (app_foreground.load(std::memory_order_relaxed)) {
             const double vis_gain = muted ? 0.0 : std::pow(10.0, volume_db / 20.0);
             spectrum.push(input_rate, post_pre, vis_gain);
@@ -480,6 +482,7 @@ Java_com_aurallis_core_AurallisNative_nativeSetPreDsp(
     jdoubleArray jband_freqs, jdoubleArray jband_gains, jdoubleArray jband_qs,
     jint crossfeed_mode, jint crossfeed_level,
     jboolean loudness_enabled, jdouble loudness_bass, jdouble loudness_treble, jdouble loudness_vol_ref,
+    jboolean loudness_norm_enabled, jint loudness_norm_mode, jdouble loudness_norm_target_lufs, jdouble loudness_norm_track_gain_db,
     jboolean nos_comp, jdouble balance_db, jboolean invert_polarity) {
     auto* eng = reinterpret_cast<AurallisEngine*>(handle);
     if (!eng) return;
@@ -493,6 +496,10 @@ Java_com_aurallis_core_AurallisNative_nativeSetPreDsp(
     cfg.loudness_bass_db = std::clamp(loudness_bass, 0.0, 10.0);
     cfg.loudness_treble_db = std::clamp(loudness_treble, 0.0, 10.0);
     cfg.loudness_vol_ref_db = std::clamp(loudness_vol_ref, -60.0, 0.0);
+    cfg.loudness_norm_enabled = (loudness_norm_enabled == JNI_TRUE);
+    cfg.loudness_norm_mode = (loudness_norm_mode == 1) ? 1 : 0;
+    cfg.loudness_norm_target_lufs = std::clamp(loudness_norm_target_lufs, -23.0, -10.0);
+    cfg.loudness_norm_track_gain_db = std::clamp(loudness_norm_track_gain_db, -18.0, 6.0);
     cfg.nos_sinc_comp = (nos_comp == JNI_TRUE);
     cfg.balance_db = std::clamp(balance_db, -6.0, 6.0);
     cfg.invert_polarity = (invert_polarity == JNI_TRUE);
@@ -575,6 +582,12 @@ JNIEXPORT jint JNICALL
 Java_com_aurallis_core_AurallisNative_nativeGetWorkerTid(JNIEnv*, jclass, jlong handle) {
     auto* eng = reinterpret_cast<AurallisEngine*>(handle);
     return eng ? static_cast<jint>(eng->mod_worker_tid.load(std::memory_order_acquire)) : 0;
+}
+
+JNIEXPORT jdouble JNICALL
+Java_com_aurallis_core_AurallisNative_nativeGetLoudnessNormGainDb(JNIEnv*, jclass, jlong handle) {
+    auto* eng = reinterpret_cast<AurallisEngine*>(handle);
+    return eng ? eng->last_norm_gain_db.load(std::memory_order_relaxed) : 0.0;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -662,6 +675,124 @@ Java_com_aurallis_core_AurallisNative_nativeFileClose(JNIEnv* env, jclass, jlong
         r->close(env);
         delete r;
     }
+}
+
+namespace {
+bool analyze_reader_loudness(dsd::AndroidNativeFileReader& reader, JNIEnv* env, int budget_ms, double& out_lufs, double& out_peak) {
+    const auto info = reader.info();
+    const unsigned fs = info.sample_rate;
+    if (fs < 8000 || fs > 768000) return false;
+
+    dsd::detail::Biquad64 shelf{}, hp{};
+    dsd::detail::LoudnessNormalizer64::design_k_weighting_pair(fs, shelf, hp);
+    const size_t block_frames = std::max<size_t>(256, static_cast<size_t>(std::llround(0.400 * double(fs))));
+    const auto t_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget_ms);
+
+    std::vector<double> window_starts;
+    double window_sec = 3.0;
+    if (info.duration_sec <= 16.0 || info.duration_sec <= 0.1) {
+        window_starts = {0.0};
+        window_sec = (info.duration_sec > 0.5) ? info.duration_sec : 12.0;
+    } else {
+        window_starts = {
+            info.duration_sec * 0.15,
+            info.duration_sec * 0.38,
+            info.duration_sec * 0.60,
+            info.duration_sec * 0.78
+        };
+        window_sec = 2.8;
+    }
+
+    std::vector<double> block_powers;
+    block_powers.reserve(64);
+    double peak_lin = 0.0;
+    std::vector<dsd::Frame> chunk;
+
+    for (double start_sec : window_starts) {
+        if (std::chrono::steady_clock::now() >= t_deadline) break;
+        if (start_sec > 0.1) reader.seek(start_sec, env);
+        shelf.z1l = shelf.z2l = shelf.z1r = shelf.z2r = 0.0;
+        hp.z1l = hp.z2l = hp.z1r = hp.z2r = 0.0;
+
+        const size_t target_frames = static_cast<size_t>(std::llround(window_sec * double(fs)));
+        size_t read_total = 0;
+        double acc_pwr = 0.0;
+        size_t acc_cnt = 0;
+
+        while (read_total < target_frames && std::chrono::steady_clock::now() < t_deadline) {
+            const size_t want = std::min<size_t>(4096, target_frames - read_total);
+            const size_t got = reader.read(chunk, want, env);
+            if (got == 0) break;
+            read_total += got;
+            for (size_t i = 0; i < got; ++i) {
+                const double l = std::isfinite(chunk[i].l) ? std::clamp(chunk[i].l, -1.0, 1.0) : 0.0;
+                const double r = std::isfinite(chunk[i].r) ? std::clamp(chunk[i].r, -1.0, 1.0) : 0.0;
+                peak_lin = std::max(peak_lin, std::max(std::abs(l), std::abs(r)));
+                const dsd::Frame k = hp.process(shelf.process({l, r}));
+                acc_pwr += k.l * k.l + k.r * k.r;
+                if (++acc_cnt >= block_frames) {
+                    block_powers.push_back(acc_pwr / double(acc_cnt));
+                    acc_pwr = 0.0;
+                    acc_cnt = 0;
+                }
+            }
+        }
+        if (acc_cnt >= block_frames / 2) {
+            block_powers.push_back(acc_pwr / double(acc_cnt));
+        }
+    }
+
+    if (block_powers.empty()) return false;
+    // ITU-R BS.1770-4 two-stage gating: absolute (-70 LUFS), then relative (-10 LU)
+    constexpr double kAbsGate = 1.17246e-7; // 10^((-70 + 0.691) / 10)
+    double sum1 = 0.0;
+    size_t cnt1 = 0;
+    for (double p : block_powers) {
+        if (p > kAbsGate) { sum1 += p; ++cnt1; }
+    }
+    if (cnt1 == 0) return false;
+    const double mean1 = sum1 / double(cnt1);
+    const double rel_gate = mean1 * 0.1; // -10 LU in linear power
+    double sum2 = 0.0;
+    size_t cnt2 = 0;
+    for (double p : block_powers) {
+        if (p > rel_gate) { sum2 += p; ++cnt2; }
+    }
+    const double final_pwr = (cnt2 > 0) ? (sum2 / double(cnt2)) : mean1;
+    out_lufs = std::clamp(-0.691 + 10.0 * std::log10(std::max(final_pwr, 1e-12)), -60.0, 0.0);
+    out_peak = std::clamp(peak_lin, 0.0, 1.0);
+    return true;
+}
+} // namespace
+
+JNIEXPORT jdoubleArray JNICALL
+Java_com_aurallis_core_AurallisNative_nativeAnalyzeFileLoudness(
+    JNIEnv* env, jclass, jint fd, jstring jext, jint budget_ms) {
+    dsd::AndroidNativeFileReader reader;
+    if (!reader.open_fd(fd, jstring_to_utf8(env, jext))) return nullptr;
+    double lufs = -14.0, peak = 0.8;
+    const bool ok = analyze_reader_loudness(reader, env, std::clamp(budget_ms, 80, 1500), lufs, peak);
+    reader.close(env);
+    if (!ok) return nullptr;
+    jdouble vals[2] = {lufs, peak};
+    jdoubleArray arr = env->NewDoubleArray(2);
+    env->SetDoubleArrayRegion(arr, 0, 2, vals);
+    return arr;
+}
+
+JNIEXPORT jdoubleArray JNICALL
+Java_com_aurallis_core_AurallisNative_nativeAnalyzeStreamLoudness(
+    JNIEnv* env, jclass, jobject source, jlong total_size, jstring jext, jint budget_ms) {
+    dsd::AndroidNativeFileReader reader;
+    if (!reader.open_callback(env, source, static_cast<int64_t>(total_size), jstring_to_utf8(env, jext))) return nullptr;
+    double lufs = -14.0, peak = 0.8;
+    const bool ok = analyze_reader_loudness(reader, env, std::clamp(budget_ms, 80, 1000), lufs, peak);
+    reader.close(env);
+    if (!ok) return nullptr;
+    jdouble vals[2] = {lufs, peak};
+    jdoubleArray arr = env->NewDoubleArray(2);
+    env->SetDoubleArrayRegion(arr, 0, 2, vals);
+    return arr;
 }
 
 // ---- Native NDK AAudio Output (bypasses Java AudioFormat 192 kHz cap when HAL supports 352.8/384 kHz) ----

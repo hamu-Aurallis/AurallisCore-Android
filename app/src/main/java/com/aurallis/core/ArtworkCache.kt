@@ -321,7 +321,11 @@ fun TrackArtwork(
             .clip(RoundedCornerShape(cornerRadius))
             .background(
                 Brush.linearGradient(
-                    listOf(Color(0xFF1A2232), Color(0xFF0E131D), Color(0xFF1B1711))
+                    if (AurallisColors.isLightMode) {
+                        listOf(Color(0xFFEAF2FC), Color(0xFFF6F9FF), Color(0xFFFBF3E4))
+                    } else {
+                        listOf(Color(0xFF1A2232), Color(0xFF0E131D), Color(0xFF1B1711))
+                    }
                 )
             )
             .border(1.dp, borderColor, RoundedCornerShape(cornerRadius)),

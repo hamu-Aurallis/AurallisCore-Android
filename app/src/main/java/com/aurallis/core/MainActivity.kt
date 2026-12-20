@@ -73,7 +73,16 @@ class MainActivity : ComponentActivity() {
         AudioPlaybackEngine.init(this)
 
         setContent {
-            AurallisTheme {
+            val appSettings by AudioPlaybackEngine.settings.collectAsState()
+            LaunchedEffect(appSettings.lightMode) {
+                val barStyle = if (appSettings.lightMode) {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
+            AurallisTheme(lightMode = appSettings.lightMode) {
                 AurallisRootApp()
             }
         }
@@ -167,8 +176,9 @@ private fun AurallisRootApp() {
     var showSmbDialog by remember { mutableStateOf(false) }
     var activeSettingsPage by remember { mutableStateOf<SettingsPage?>(null) }
 
-    // Hoisted across tab switches so PLAYER view/scroll/folder and PEQ scroll NEVER reset!
+    // Hoisted across tab switches so PLAYER view/scroll/folder, HOME, and PEQ scroll NEVER reset!
     val playerLibraryState = rememberPlayerLibraryState()
+    val homeScrollState = rememberScrollState()
     val peqScrollState = rememberScrollState()
     var peqJumpTarget by remember { mutableIntStateOf(0) } // 0=PEQ top, 1=DSP section
     var peqJumpNonce by remember { mutableIntStateOf(0) }
@@ -239,7 +249,8 @@ private fun AurallisRootApp() {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(AurallisColors.BgChassis)) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        AurallisBackdrop(modifier = Modifier.fillMaxSize())
         ModalNavigationDrawer(
             drawerState = drawerState,
             // Default OFF when closed so left-edge back swipe never accidentally opens the drawer;
@@ -248,6 +259,7 @@ private fun AurallisRootApp() {
             drawerContent = {
                 AurallisNavigationDrawer(
                     uiState = uiState,
+                    settings = settings,
                     activeLibraryView = playerLibraryState.activeView,
                     isPlayerTabActive = (selectedTab == 2),
                     onSelectLibraryView = { view ->
@@ -268,7 +280,7 @@ private fun AurallisRootApp() {
             }
         ) {
             Scaffold(
-                containerColor = AurallisColors.BgChassis,
+                containerColor = Color.Transparent,
                 // Zero default Scaffold insets so each screen's top header draws seamlessly behind the status bar
                 // without double statusBarsPadding() on tall Android 15+ screens (Find X9 Ultra etc.)!
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -290,7 +302,7 @@ private fun AurallisRootApp() {
                         }
                         HorizontalDivider(color = AurallisColors.BorderSubtle, thickness = 1.dp)
                         NavigationBar(
-                            containerColor = AurallisColors.BgHeader,
+                            containerColor = Color.Transparent,
                             tonalElevation = 0.dp,
                             windowInsets = WindowInsets(0, 0, 0, 0)
                         ) {
@@ -345,6 +357,7 @@ private fun AurallisRootApp() {
                 ) {
                     when (selectedTab) {
                         0 -> PeqDspControlTab(
+                            uiState = uiState,
                             settings = settings,
                             scrollState = peqScrollState,
                             jumpSection = peqJumpTarget,
@@ -356,6 +369,7 @@ private fun AurallisRootApp() {
                             uiState = uiState,
                             settings = settings,
                             telemetry = telemetry,
+                            scrollState = homeScrollState,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onOpenSettings = { activeSettingsPage = it },
                             onJumpToPeqDsp = { section ->
@@ -502,7 +516,7 @@ private fun AurallisRootApp() {
         if (availableRel != null && dismissedUpdateTag != availableRel.tagName && activeSettingsPage != SettingsPage.ABOUT) {
             AlertDialog(
                 onDismissRequest = { if (!updateState.downloading) dismissedUpdateTag = availableRel.tagName },
-                containerColor = AurallisColors.BgCard,
+                containerColor = AurallisColors.BgDialog,
                 title = {
                     Text(
                         text = "新しいバージョン ${availableRel.tagName} があります",
@@ -583,7 +597,7 @@ private fun AurallisRootApp() {
         uiState.safetyNoticeMessage?.let { msg ->
             AlertDialog(
                 onDismissRequest = { AudioPlaybackEngine.dismissSafetyNotice() },
-                containerColor = AurallisColors.BgCard,
+                containerColor = AurallisColors.BgDialog,
                 title = {
                     Text(
                         text = "安全音量保護が作動しました",
@@ -629,6 +643,7 @@ private fun HomeControlTab(
     uiState: PlaybackUiState,
     settings: DspSettings,
     telemetry: SpectrumTelemetry,
+    scrollState: ScrollState,
     onOpenDrawer: () -> Unit,
     onOpenSettings: (SettingsPage) -> Unit,
     onJumpToPeqDsp: (Int) -> Unit
@@ -700,13 +715,19 @@ private fun HomeControlTab(
         }
         HorizontalDivider(color = AurallisColors.BorderSubtle)
 
-        // Fixed Non-Scrolling 3-Panel Body: [1] Output (+ compact L/R dB meter), [2] Slim Volume, [3] Sound Quality
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        // Responsive 3-Panel Body:
+        // Tall displays (>= 580dp body height, e.g. 20:9 phones) stay fixed & non-scrolling;
+        // shorter displays (< 580dp, e.g. 16:9 phones/DAPs or landscape) automatically enable smooth vertical scroll
+        // so Sound Quality tiles & sub-panels never clip!
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val enableScroll = maxHeight < 580.dp
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (enableScroll) Modifier.verticalScroll(scrollState) else Modifier)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
             // 1. OUTPUT PANEL (Astra-inspired layout + compact 2s peak-hold L/R dB meter, zero spectrum analyzer)
             Column(
                 modifier = Modifier
@@ -880,7 +901,7 @@ private fun HomeControlTab(
                 }
             }
 
-            // 2. SLIM VOLUME PANEL (Same familiar controls, trimmed vertical height so Sound Quality details fit with zero scroll!)
+            // 2. SLIM VOLUME PANEL (Same familiar controls, compact horizontal layout so text never clips on 16:9 screens!)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -895,19 +916,28 @@ private fun HomeControlTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.weight(1f, fill = false),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
                             text = "音量",
                             color = AurallisColors.TextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.5.sp
+                            letterSpacing = 0.5.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Text(
                             text = "上限 ${String.format("%.1f", settings.maxVolumeDb)} dB ›",
                             color = AurallisColors.TextMuted,
-                            fontSize = 10.5.sp,
+                            fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(5.dp))
                                 .background(AurallisColors.BgControl)
@@ -916,17 +946,18 @@ private fun HomeControlTab(
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(AurallisColors.BgControl)
                                 .border(0.75.dp, AurallisColors.BorderControl, RoundedCornerShape(7.dp))
                                 .clickable { AudioPlaybackEngine.updateVolume(settings.volumeDb - 0.5, false) }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("−0.5", color = AurallisColors.GoldBright, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            Text("−0.5", color = AurallisColors.GoldBright, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
                         }
                         Box(
                             modifier = Modifier
@@ -934,10 +965,10 @@ private fun HomeControlTab(
                                 .background(AurallisColors.BgControl)
                                 .border(0.75.dp, AurallisColors.BorderControl, RoundedCornerShape(7.dp))
                                 .clickable { AudioPlaybackEngine.updateVolume(settings.volumeDb + 0.5, false) }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("+0.5", color = AurallisColors.GoldBright, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            Text("+0.5", color = AurallisColors.GoldBright, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
                         }
                         Box(
                             modifier = Modifier
@@ -949,14 +980,16 @@ private fun HomeControlTab(
                                     RoundedCornerShape(7.dp)
                                 )
                                 .clickable { AudioPlaybackEngine.updateVolume(settings.volumeDb, !settings.muted) }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = if (settings.muted) "解除" else "ミュート",
                                 color = if (settings.muted) AurallisColors.DangerRed else AurallisColors.TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -969,9 +1002,11 @@ private fun HomeControlTab(
                     Text(
                         text = if (settings.muted) "MUTED" else String.format("%.1f dB", settings.volumeDb),
                         color = if (settings.muted) AurallisColors.DangerRed else AurallisColors.GoldBright,
-                        fontSize = 17.sp,
+                        fontSize = 16.5.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.widthIn(min = 82.dp)
                     )
                     SafeVolumeBar(
@@ -985,11 +1020,11 @@ private fun HomeControlTab(
                 }
             }
 
-            // 3. SOUND QUALITY PANEL (Fills remaining height; both Organic Engine & Conversion fit with ZERO scrolling!)
+            // 3. SOUND QUALITY PANEL (Fills remaining height on tall screens; expands cleanly inside scroll on 16:9 screens!)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .then(if (enableScroll) Modifier else Modifier.weight(1f))
                     .clip(RoundedCornerShape(12.dp))
                     .background(AurallisColors.BgCard)
                     .border(1.dp, AurallisColors.BorderSubtle, RoundedCornerShape(12.dp))
@@ -999,12 +1034,13 @@ private fun HomeControlTab(
                     targetState = qualityView,
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
                     label = "HomeQualityPanel",
-                    modifier = Modifier.fillMaxSize()
+                    modifier = if (enableScroll) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
                 ) { view ->
                     when (view) {
                         HomeQualityView.MENU -> {
                             HomeSoundQualityMenu(
                                 settings = settings,
+                                scrollMode = enableScroll,
                                 onOpenOrganic = { qualityView = HomeQualityView.ORGANIC },
                                 onOpenConversion = { qualityView = HomeQualityView.CONVERSION },
                                 onJumpPeq = { onJumpToPeqDsp(0) },
@@ -1012,16 +1048,18 @@ private fun HomeControlTab(
                             )
                         }
                         HomeQualityView.ORGANIC -> {
-                            Column(modifier = Modifier.fillMaxSize()) {
+                            Column(modifier = if (enableScroll) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
                                 HomeSubPanelHeader(
                                     title = "Organic Engine",
                                     onBack = { qualityView = HomeQualityView.MENU }
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState()),
+                                    modifier = if (enableScroll) {
+                                        Modifier.fillMaxWidth()
+                                    } else {
+                                        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                    },
                                     contentAlignment = Alignment.TopCenter
                                 ) {
                                     AurallisOrganicEngineDeck(
@@ -1033,16 +1071,18 @@ private fun HomeControlTab(
                             }
                         }
                         HomeQualityView.CONVERSION -> {
-                            Column(modifier = Modifier.fillMaxSize()) {
+                            Column(modifier = if (enableScroll) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
                                 HomeSubPanelHeader(
                                     title = "変換設定",
                                     onBack = { qualityView = HomeQualityView.MENU }
                                 )
                                 Spacer(modifier = Modifier.height(5.dp))
                                 Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState()),
+                                    modifier = if (enableScroll) {
+                                        Modifier.fillMaxWidth()
+                                    } else {
+                                        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                    },
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     GoldDropdown(
@@ -1129,6 +1169,7 @@ private fun HomeControlTab(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -1201,6 +1242,7 @@ private fun MiniChannelBar(
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace
         )
+        val trackBg = if (AurallisColors.isLightMode) Color(0xFFDDE7F4) else Color(0xFF1A2232)
         Canvas(
             modifier = Modifier
                 .weight(1f)
@@ -1208,7 +1250,7 @@ private fun MiniChannelBar(
         ) {
             val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
             drawRoundRect(
-                color = Color(0xFF1A2232),
+                color = trackBg,
                 topLeft = Offset.Zero,
                 size = size,
                 cornerRadius = r
@@ -1291,6 +1333,7 @@ private fun HomeSubPanelHeader(
 @Composable
 private fun HomeSoundQualityMenu(
     settings: DspSettings,
+    scrollMode: Boolean = false,
     onOpenOrganic: () -> Unit,
     onOpenConversion: () -> Unit,
     onJumpPeq: () -> Unit,
@@ -1325,6 +1368,7 @@ private fun HomeSoundQualityMenu(
     }
     val dspParts = buildList {
         if (pre.crossfeedLevel > 0) add("${if (pre.crossfeedMode == 1) "ITD" else "BS2B"} ${pre.crossfeedLevel}")
+        if (pre.loudnessNormEnabled) add(if (pre.loudnessNormMode == LoudnessNormMode.TRACK) "Norm(曲)" else "Norm(動)")
         if (pre.loudnessEnabled) add("ISO226")
         if (pre.nosSincComp) add("NOS")
         if (pre.invertPolarity) add("反転")
@@ -1334,7 +1378,7 @@ private fun HomeSoundQualityMenu(
     val dspStatus = if (dspActive) dspParts.joinToString(" • ") else "バイパス"
 
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = if (scrollMode) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
         // Sound Quality Header
@@ -1367,7 +1411,7 @@ private fun HomeSoundQualityMenu(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .then(if (scrollMode) Modifier.height(134.dp) else Modifier.weight(1f)),
             horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             HomeQualityTile(
@@ -1411,7 +1455,7 @@ private fun HomeSoundQualityMenu(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .then(if (scrollMode) Modifier.height(134.dp) else Modifier.weight(1f)),
             horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             HomeQualityTile(
@@ -1543,8 +1587,9 @@ private fun ConversionLogoVisual(
         val h = (size.height - padY * 2f).coerceAtLeast(10f)
         val midY = padY + h * 0.5f
 
+        val midLineCol = if (AurallisColors.isLightMode) Color(0xFFCBD8EB) else Color(0xFF232C3D)
         drawLine(
-            color = Color(0xFF232C3D),
+            color = midLineCol,
             start = Offset(padX, midY),
             end = Offset(padX + w, midY),
             strokeWidth = 1f
@@ -1639,8 +1684,9 @@ private fun PeqLogoVisual(
         val h = (size.height - padY * 2f).coerceAtLeast(10f)
         val zeroY = padY + h * 0.5f
 
+        val zeroLineCol = if (AurallisColors.isLightMode) Color(0xFFCBD8EB) else Color(0xFF232C3D)
         drawLine(
-            color = Color(0xFF232C3D),
+            color = zeroLineCol,
             start = Offset(padX, zeroY),
             end = Offset(padX + w, zeroY),
             strokeWidth = 1f
@@ -1749,6 +1795,7 @@ private fun DspLogoVisual(
 
 @Composable
 private fun PeqDspControlTab(
+    uiState: PlaybackUiState,
     settings: DspSettings,
     scrollState: ScrollState,
     jumpSection: Int,
@@ -1813,7 +1860,7 @@ private fun PeqDspControlTab(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(AurallisColors.BgChassis)
+                            .background(Color.Transparent)
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         PeqResponseGraph(
@@ -1899,6 +1946,110 @@ private fun PeqDspControlTab(
                             }
                             GoldSlider("基準音量 Vol-Ref", pre.loudnessVolRefDb, -40.0..0.0, "%.0f dB") {
                                 AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessVolRefDb = it.roundToInt().toDouble()))
+                            }
+                        }
+
+                        HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("ラウドネス・ノーマライゼーション", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                            Switch(
+                                checked = pre.loudnessNormEnabled,
+                                onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessNormEnabled = it)) }
+                            )
+                        }
+                        if (pre.loudnessNormEnabled) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LoudnessNormMode.entries.forEach { mode ->
+                                    val sel = pre.loudnessNormMode == mode
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (sel) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                                            .border(
+                                                1.dp,
+                                                if (sel) AurallisColors.Gold else AurallisColors.BorderSubtle,
+                                                RoundedCornerShape(8.dp)
+                                            )
+                                            .clickable { AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessNormMode = mode)) }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = mode.label,
+                                            color = if (sel) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    -23.0 to "-23 EBU",
+                                    -16.0 to "-16 標準",
+                                    -14.0 to "-14 配信",
+                                    -11.0 to "-11 大きめ"
+                                ).forEach { (lufs, label) ->
+                                    val sel = abs(pre.loudnessNormTargetLufs - lufs) < 0.5
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(if (sel) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                                            .border(
+                                                0.75.dp,
+                                                if (sel) AurallisColors.Gold else AurallisColors.BorderSubtle,
+                                                RoundedCornerShape(7.dp)
+                                            )
+                                            .clickable { AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessNormTargetLufs = lufs)) }
+                                            .padding(vertical = 5.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (sel) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            GoldSlider("目標ラウドネス", pre.loudnessNormTargetLufs, -23.0..-10.0, "%.0f LUFS") {
+                                AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessNormTargetLufs = it.roundToInt().toDouble()))
+                            }
+                            if (uiState.isPlaying) {
+                                val modeTag = if (pre.loudnessNormMode == LoudnessNormMode.TRACK && !uiState.upnpEnabled) "曲ごと補正" else "動的補正"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    Text(
+                                        text = String.format("%s %+.1f dB", modeTag, uiState.loudnessNormGainDb),
+                                        color = AurallisColors.IceBlue,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
                             }
                         }
 
@@ -1999,7 +2150,7 @@ private fun <T> GoldDropdown(
             DropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
-                modifier = Modifier.background(AurallisColors.BgCard)
+                modifier = Modifier.background(AurallisColors.BgDialog)
             ) {
                 options.forEach { (value, text) ->
                     DropdownMenuItem(

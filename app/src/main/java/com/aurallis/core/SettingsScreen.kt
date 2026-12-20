@@ -1,8 +1,14 @@
 package com.aurallis.core
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -283,6 +289,34 @@ private fun NavVectorIcon(
                 }
                 drawPath(p, color, style = st)
             }
+            "battery" -> {
+                // Crisp monochrome horizontal battery icon (body + positive terminal + charge bars)
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.12f, h * 0.28f),
+                    size = Size(w * 0.68f, h * 0.44f),
+                    cornerRadius = CornerRadius(w * 0.08f),
+                    style = st
+                )
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.82f, h * 0.40f),
+                    size = Size(w * 0.08f, h * 0.20f),
+                    cornerRadius = CornerRadius(w * 0.03f)
+                )
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.21f, h * 0.38f),
+                    size = Size(w * 0.16f, h * 0.24f),
+                    cornerRadius = CornerRadius(w * 0.03f)
+                )
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.43f, h * 0.38f),
+                    size = Size(w * 0.16f, h * 0.24f),
+                    cornerRadius = CornerRadius(w * 0.03f)
+                )
+            }
         }
     }
 }
@@ -294,6 +328,7 @@ private fun NavVectorIcon(
 @Composable
 fun AurallisNavigationDrawer(
     uiState: PlaybackUiState,
+    settings: DspSettings,
     activeLibraryView: LibraryView,
     isPlayerTabActive: Boolean,
     onSelectLibraryView: (LibraryView) -> Unit,
@@ -316,43 +351,66 @@ fun AurallisNavigationDrawer(
         windowInsets = WindowInsets(0, 0, 0, 0),
         modifier = Modifier.widthIn(min = 270.dp, max = 304.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
-            // Compact Aurallis Hardware-Console Header Strip (device subtitle removed to avoid duplicating Output)
-            Row(
+        Box(modifier = Modifier.fillMaxSize()) {
+            AurallisBackdrop(modifier = Modifier.fillMaxSize())
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(AurallisColors.BgHeader)
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.5.dp)
-                            .clip(CircleShape)
-                            .background(if (uiState.isPlaying) AurallisColors.Emerald else AurallisColors.Gold)
-                    )
-                    Text(
-                        text = "Aurallis Core",
-                        color = AurallisColors.TextPrimary,
-                        fontSize = 16.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.5.sp
-                    )
+                // Compact Aurallis Hardware-Console Header Strip (with quick Light/Dark pill)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(AurallisColors.BgHeader)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.5.dp)
+                                .clip(CircleShape)
+                                .background(if (uiState.isPlaying) AurallisColors.Emerald else AurallisColors.Gold)
+                        )
+                        Text(
+                            text = "Aurallis Core",
+                            color = AurallisColors.TextPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.4.sp
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (settings.lightMode) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
+                                .border(
+                                    0.75.dp,
+                                    if (settings.lightMode) AurallisColors.Gold else AurallisColors.BorderControl,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { AudioPlaybackEngine.updateLightMode(!settings.lightMode) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = if (settings.lightMode) "ライト" else "ダーク",
+                                color = if (settings.lightMode) AurallisColors.GoldBright else AurallisColors.TextSecondary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Text(
+                            text = "v$versionName",
+                            color = AurallisColors.Gold,
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
                 }
-                Text(
-                    text = "v$versionName",
-                    color = AurallisColors.Gold,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
             HorizontalDivider(color = AurallisColors.GoldDim.copy(alpha = 0.45f), thickness = 1.dp)
 
             // Main Function Deck (Comfortable breathing room with subtle section labels)
@@ -474,6 +532,7 @@ fun AurallisNavigationDrawer(
                     }
                 )
             }
+            }
         }
     }
 }
@@ -585,13 +644,14 @@ fun SettingsOverlayScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(AurallisColors.BgChassis)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        AurallisBackdrop(modifier = Modifier.fillMaxSize())
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
         // Aurallis Header Bar
         Row(
             modifier = Modifier
@@ -667,6 +727,7 @@ fun SettingsOverlayScreen(
             )
             SettingsPage.ABOUT -> SettingsAboutPage()
         }
+        }
     }
 }
 
@@ -710,7 +771,7 @@ private fun SettingsRootList(
     } • SafeHeadroom ${if (settings.safeHeadroom) "ON" else "OFF"}"
 
     val upnpSummary = if (uiState.upnpEnabled) "稼働中 • ${uiState.upnpEndpoint.ifBlank { UpnpAvRenderer.FRIENDLY_NAME }}" else "停止中"
-    val displaySummary = "アルバム ${settings.albumGridColumns}列 • 左端スワイプ ${if (settings.drawerSwipeEnabled) "ON" else "OFF"}"
+    val displaySummary = "${if (settings.lightMode) "ライト" else "ダーク"} • アルバム ${settings.albumGridColumns}列 • 左端スワイプ ${if (settings.drawerSwipeEnabled) "ON" else "OFF"}"
     val aboutSummary = if (updateState.availableRelease != null) {
         "v$versionName • 新版 ${updateState.availableRelease?.tagName} あり"
     } else {
@@ -905,10 +966,37 @@ private fun SettingsRootList(
         }
 
         // Section: アプリ・システム
-        val showDisp = matches("表示", "アルバム", "列", "スワイプ", "操作")
+        val lifecycleOwner = LocalLifecycleOwner.current
+        var batteryOptIgnored by remember(context) {
+            mutableStateOf(
+                try {
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                    pm.isIgnoringBatteryOptimizations(context.packageName)
+                } catch (_: Throwable) {
+                    false
+                }
+            )
+        }
+        DisposableEffect(lifecycleOwner, context) {
+            val obs = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    batteryOptIgnored = try {
+                        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                        pm.isIgnoringBatteryOptimizations(context.packageName)
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(obs)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+        }
+
+        val showDisp = matches("表示", "アルバム", "列", "スワイプ", "操作", "ライト", "ダーク", "テーマ", "外観")
+        val showBatt = matches("バッテリー", "最適化", "バックグラウンド", "スリープ", "途切れ", "省電力", "保護")
         val showDiag = matches("診断", "ログ", "テスト", "不具合", "出力")
         val showAbout = matches("アップデート", "更新", "booth", "about", "バージョン", "ライセンス", "アプリ情報")
-        if (showDisp || showDiag || showAbout) {
+        if (showDisp || showBatt || showDiag || showAbout) {
             SettingsDeckGroup("アプリ・システム") {
                 var added = false
                 if (showDisp) {
@@ -917,6 +1005,38 @@ private fun SettingsRootList(
                         title = "表示と操作",
                         subtitle = displaySummary,
                         onClick = { onNavigate(SettingsPage.DISPLAY) }
+                    )
+                    added = true
+                }
+                if (showBatt) {
+                    if (added) SettingsDeckDivider()
+                    SettingsMenuItemRow(
+                        iconKind = "battery",
+                        title = "バッテリー最適化の除外",
+                        subtitle = if (batteryOptIgnored) "設定済み（バックグラウンド保護）" else "未設定（タップして許可）",
+                        accentSubtitle = batteryOptIgnored,
+                        onClick = {
+                            val pkgUri = Uri.parse("package:${context.packageName}")
+                            val launched = try {
+                                val intent = if (batteryOptIgnored) {
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                } else {
+                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri)
+                                }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                                true
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            if (!launched) {
+                                try {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                } catch (_: Throwable) {}
+                            }
+                        }
                     )
                     added = true
                 }
@@ -1496,6 +1616,15 @@ private fun SettingsDisplayPage(settings: DspSettings) {
             .verticalScroll(rememberScrollState())
             .padding(bottom = 24.dp)
     ) {
+        SettingsSectionHeader("外観")
+        SettingsToggleRow(
+            title = "ライトモード",
+            subtitle = if (settings.lightMode) "ライトテーマ" else "ダークテーマ",
+            checked = settings.lightMode,
+            onCheckedChange = { AudioPlaybackEngine.updateLightMode(it) }
+        )
+
+        HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
         SettingsSectionHeader("ライブラリ表示")
         Column(
             modifier = Modifier
@@ -1661,7 +1790,7 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
     if (showStopConfirm) {
         AlertDialog(
             onDismissRequest = { showStopConfirm = false },
-            containerColor = AurallisColors.BgCard,
+            containerColor = AurallisColors.BgDialog,
             title = { Text("再生を停止して診断しますか？", color = AurallisColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
@@ -1688,7 +1817,7 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
     if (showFullReportDialog && !uiState.audioDiagReport.isNullOrBlank()) {
         AlertDialog(
             onDismissRequest = { showFullReportDialog = false },
-            containerColor = AurallisColors.BgCard,
+            containerColor = AurallisColors.BgDialog,
             title = { Text("診断レポート全文", color = AurallisColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Box(

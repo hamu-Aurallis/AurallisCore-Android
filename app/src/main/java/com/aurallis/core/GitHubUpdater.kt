@@ -66,9 +66,9 @@ object GitHubUpdater {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            pi.versionName ?: "1.1.0"
+            pi.versionName ?: "1.2.0"
         } catch (_: Throwable) {
-            "1.1.0"
+            "1.2.0"
         }
     }
 
