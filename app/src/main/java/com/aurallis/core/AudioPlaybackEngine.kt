@@ -58,6 +58,8 @@ object AudioPlaybackEngine {
     private val activeSessionStop = AtomicReference(AtomicBoolean(false))
     private val pausedFlag = AtomicBoolean(false)
     private val appInForeground = AtomicBoolean(true)
+    private val lockScreenVisible = AtomicBoolean(false)
+    @Volatile var mainActivityLockScreenArmed: Boolean = false
     private val keepUsbOpenForSwitch = AtomicBoolean(false)
     private val pendingSeekSec = AtomicReference<Double?>(null)
     private val currentTrackPosSec = AtomicReference(0.0)
@@ -77,7 +79,7 @@ object AudioPlaybackEngine {
     private var audioFocusRequest: AudioFocusRequest? = null
     @Volatile private var pausedByTransientFocus = false
     @Volatile private var resetMetersFlag = false
-    @Volatile private var activeQueueIndices: List<Int> = emptyList()
+    @Volatile private var activeQueueKeys: List<String> = emptyList()
     private val shuffleHistory = ArrayDeque<Int>()
     @Volatile private var undoAction: (() -> Unit)? = null
     private val undoTokenCounter = java.util.concurrent.atomic.AtomicLong(0L)
@@ -523,6 +525,7 @@ object AudioPlaybackEngine {
     }
 
     private fun loadPersistedSettings(ctx: Context) {
+        PlaybackHistoryStore.init(ctx)
         val prefs = ctx.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE)
         val maxVol = prefs.getFloat("maxVolumeDb", -3.0f).toDouble().coerceIn(-40.0, 0.0)
         val vol = prefs.getFloat("volumeDb", -6.0f).toDouble().coerceIn(-99.0, maxVol)
@@ -539,7 +542,16 @@ object AudioPlaybackEngine {
         val directUsb = prefs.getBoolean("useDirectUsbDriver", true)
         val firstSafetyEn = prefs.getBoolean("firstConnectSafetyVolumeEnabled", true)
         val firstSafetyDb = prefs.getFloat("firstConnectSafetyVolumeDb", -40.0f).toDouble().coerceIn(-60.0, -10.0)
-        val drawerSwipe = prefs.getBoolean("drawerSwipeEnabled", false)
+        // One-shot v1.2.1 migration: default left-edge drawer swipe to ON while preserving subsequent user choice
+        val drawerSwipe = if (!prefs.getBoolean("drawer_swipe_v121_migrated", false)) {
+            prefs.edit()
+                .putBoolean("drawerSwipeEnabled", true)
+                .putBoolean("drawer_swipe_v121_migrated", true)
+                .apply()
+            true
+        } else {
+            prefs.getBoolean("drawerSwipeEnabled", true)
+        }
         val albumCols = prefs.getInt("albumGridColumns", 2).coerceIn(2, 6)
         // One-shot v1.2.0 migration: default to Light Mode for both fresh installs and upgrades from v1.1.x,
         // while preserving any subsequent user choice!
@@ -551,6 +563,16 @@ object AudioPlaybackEngine {
             true
         } else {
             prefs.getBoolean("lightMode", true)
+        }
+        // One-shot v1.2.1 migration: default lock screen artwork overlay to OFF while preserving subsequent user choice
+        val lockScreenArt = if (!prefs.getBoolean("lock_screen_art_off_v121_migrated", false)) {
+            prefs.edit()
+                .putBoolean("lockScreenArtEnabled", false)
+                .putBoolean("lock_screen_art_off_v121_migrated", true)
+                .apply()
+            false
+        } else {
+            prefs.getBoolean("lockScreenArtEnabled", false)
         }
         val orgEn = prefs.getBoolean("orgEnabled", false)
         val orgTopoId = prefs.getString("orgTopo", OrganicTopology.WARM.id) ?: OrganicTopology.WARM.id
@@ -591,6 +613,7 @@ object AudioPlaybackEngine {
             drawerSwipeEnabled = drawerSwipe,
             albumGridColumns = albumCols,
             lightMode = lightMode,
+            lockScreenArtEnabled = lockScreenArt,
             organic = OrganicSettings(orgEn, orgTopo, orgDrive, orgIron, orgHarm, orgVoicing),
             preDsp = preDsp
         )
@@ -703,6 +726,14 @@ object AudioPlaybackEngine {
         return try {
             val o = JSONObject(raw)
             val curve = PeqCurve.fromJson(o)
+            val normEnabled = o.optBoolean("loudnessNormEnabled", false)
+            var targetLufs = o.optDouble("loudnessNormTargetLufs", -16.0).coerceIn(-23.0, -10.0)
+            if (!prefs.getBoolean("loudness_norm_v121_default_migrated", false)) {
+                prefs.edit().putBoolean("loudness_norm_v121_default_migrated", true).apply()
+                if (!normEnabled && kotlin.math.abs(targetLufs - (-14.0)) < 0.01) {
+                    targetLufs = -16.0
+                }
+            }
             PreDspSettings(
                 peqEnabled = o.optBoolean("peqEnabled", false),
                 peqPreampDb = curve.preampDb,
@@ -713,9 +744,9 @@ object AudioPlaybackEngine {
                 loudnessBassDb = o.optDouble("loudnessBassDb", 6.0).coerceIn(0.0, 10.0),
                 loudnessTrebleDb = o.optDouble("loudnessTrebleDb", 4.0).coerceIn(0.0, 10.0),
                 loudnessVolRefDb = o.optDouble("loudnessVolRefDb", -5.0).coerceIn(-60.0, 0.0),
-                loudnessNormEnabled = o.optBoolean("loudnessNormEnabled", false),
+                loudnessNormEnabled = normEnabled,
                 loudnessNormMode = if (o.optInt("loudnessNormMode", 0) == 1) LoudnessNormMode.DYNAMIC else LoudnessNormMode.TRACK,
-                loudnessNormTargetLufs = o.optDouble("loudnessNormTargetLufs", -14.0).coerceIn(-23.0, -10.0),
+                loudnessNormTargetLufs = targetLufs,
                 nosSincComp = o.optBoolean("nosSincComp", false),
                 balanceDb = o.optDouble("balanceDb", 0.0).coerceIn(-6.0, 6.0),
                 invertPolarity = o.optBoolean("invertPolarity", false)
@@ -1215,6 +1246,7 @@ object AudioPlaybackEngine {
             .putBoolean("drawerSwipeEnabled", s.drawerSwipeEnabled)
             .putInt("albumGridColumns", s.albumGridColumns)
             .putBoolean("lightMode", s.lightMode)
+            .putBoolean("lockScreenArtEnabled", s.lockScreenArtEnabled)
             .putBoolean("orgEnabled", s.organic.enabled)
             .putString("orgTopo", s.organic.topology.id)
             .putFloat("orgDrive", s.organic.drive.toFloat())
@@ -1240,6 +1272,19 @@ object AudioPlaybackEngine {
         if (_settings.value.lightMode == enabled) return
         _settings.update { it.copy(lightMode = enabled) }
         saveSettings(_settings.value)
+    }
+
+    fun updateLockScreenArtEnabled(enabled: Boolean) {
+        if (_settings.value.lockScreenArtEnabled == enabled) return
+        _settings.update { it.copy(lockScreenArtEnabled = enabled) }
+        saveSettings(_settings.value)
+        if (!enabled) {
+            appContext?.let { ctx ->
+                try {
+                    ctx.sendBroadcast(Intent(LockScreenActivity.ACTION_DISMISS).setPackage(ctx.packageName))
+                } catch (_: Throwable) {}
+            }
+        }
     }
 
     fun getSmbServer(serverId: String?): SmbServerConfig? {
@@ -1536,10 +1581,12 @@ object AudioPlaybackEngine {
             val list = sourceTracksCache[folder.id].orEmpty()
             if (multiRoot) {
                 for (t in list) {
-                    merged.add(t.copy(relativePath = listOf(folder.label) + t.relativePath))
+                    merged.add(AudioTagReader.healCorruptedTrackMetadata(t.copy(relativePath = listOf(folder.label) + t.relativePath)))
                 }
             } else {
-                merged.addAll(list)
+                for (t in list) {
+                    merged.add(AudioTagReader.healCorruptedTrackMetadata(t))
+                }
             }
         }
         for (srv in enabledSmbs) {
@@ -1547,20 +1594,24 @@ object AudioPlaybackEngine {
             val prefix = "NAS: ${srv.displayTitle}"
             if (multiRoot) {
                 for (t in list) {
-                    merged.add(t.copy(relativePath = listOf(prefix) + t.relativePath))
+                    merged.add(AudioTagReader.healCorruptedTrackMetadata(t.copy(relativePath = listOf(prefix) + t.relativePath)))
                 }
             } else {
-                merged.addAll(list)
+                for (t in list) {
+                    merged.add(AudioTagReader.healCorruptedTrackMetadata(t))
+                }
             }
         }
         if (useMedia) {
             val list = sourceTracksCache[MEDIA_STORE_SOURCE_ID].orEmpty()
             if (multiRoot) {
                 for (t in list) {
-                    merged.add(t.copy(relativePath = listOf("端末ライブラリ") + t.relativePath))
+                    merged.add(AudioTagReader.healCorruptedTrackMetadata(t.copy(relativePath = listOf("端末ライブラリ") + t.relativePath)))
                 }
             } else {
-                merged.addAll(list)
+                for (t in list) {
+                    merged.add(AudioTagReader.healCorruptedTrackMetadata(t))
+                }
             }
         }
 
@@ -1597,6 +1648,9 @@ object AudioPlaybackEngine {
                 errorMessage = if (error != null) error else if (clearScan) null else cur.errorMessage
             )
         }
+        if (merged.isNotEmpty()) {
+            PlaybackHistoryStore.registerLibraryAlbums(merged)
+        }
         if (triggerHiResBackfill && merged.isNotEmpty()) {
             backfillMissingHiResMetadataAsync()
         }
@@ -1620,10 +1674,106 @@ object AudioPlaybackEngine {
 
                 for (srcId in sourceIds) {
                     val list = sourceTracksCache[srcId] ?: continue
-                    // Group unknown tracks by (folder/album + ext) to probe ONLY 1 representative per group
+                    val mutable = list.toMutableList()
+                    var srcChanged = false
+                    val isSmbSrc = smbMap.containsKey(srcId)
+
+                    // Phase A: Backfill embedded metadata tags for cached SMB / Local SAF libraries created before v1.2.1
+                    val missingTagIndices = ArrayList<Int>()
+                    for (i in mutable.indices) {
+                        if (!mutable[i].tagsLoaded && srcId != MEDIA_STORE_SOURCE_ID) {
+                            missingTagIndices.add(i)
+                        }
+                    }
+                    if (missingTagIndices.isNotEmpty()) {
+                        if (isSmbSrc) {
+                            val srv = smbMap[srcId]
+                            if (srv != null) {
+                                val pathToIndices = LinkedHashMap<String, MutableList<Int>>()
+                                val reqs = ArrayList<Triple<String, String, Long>>()
+                                for (idx in missingTagIndices) {
+                                    val t = mutable[idx]
+                                    val p = t.smbPath ?: continue
+                                    val bucket = pathToIndices.getOrPut(p) {
+                                        reqs.add(Triple(p, t.extension.lowercase(), t.smbFileSize))
+                                        ArrayList()
+                                    }
+                                    bucket.add(idx)
+                                }
+                                if (reqs.isNotEmpty()) {
+                                    SmbClientManager.probeSmbMetadataBatch(srv, reqs, budgetMs = 90000L) { chunk ->
+                                        var chunkChanged = false
+                                        for ((p, tags) in chunk) {
+                                            pathToIndices[p]?.forEach { idx ->
+                                                val cur = mutable[idx]
+                                                val nextArtist = tags.artist.ifBlank { tags.albumArtist.ifBlank { cur.artist } }
+                                                val nextAlbum = tags.album.ifBlank { cur.album }
+                                                val nextTitle = if (cur.isCueTrack) cur.title else tags.title.ifBlank { cur.title }
+                                                mutable[idx] = cur.copy(
+                                                    title = nextTitle,
+                                                    artist = nextArtist,
+                                                    album = nextAlbum,
+                                                    albumArtist = tags.albumArtist.ifBlank { cur.albumArtist },
+                                                    trackNumber = if (cur.isCueTrack) cur.trackNumber else if (tags.trackNumber > 0) tags.trackNumber else cur.trackNumber,
+                                                    discNumber = if (tags.discNumber > 0) tags.discNumber else cur.discNumber,
+                                                    year = tags.year.ifBlank { cur.year },
+                                                    genre = tags.genre.ifBlank { cur.genre },
+                                                    durationMs = if (cur.isCueTrack) cur.durationMs else if (tags.durationMs > 0L) tags.durationMs else cur.durationMs,
+                                                    sampleRate = if (tags.sampleRate > 0) tags.sampleRate else cur.sampleRate,
+                                                    bitsPerSample = if (tags.bitsPerSample > 0) tags.bitsPerSample else cur.bitsPerSample,
+                                                    tagsLoaded = true
+                                                )
+                                                chunkChanged = true
+                                            }
+                                        }
+                                        if (chunkChanged) {
+                                            srcChanged = true
+                                            sourceTracksCache[srcId] = mutable.toList()
+                                            rebuildMergedLibrary(triggerHiResBackfill = false)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val deadline = System.currentTimeMillis() + 30000L
+                            var batchCount = 0
+                            for (idx in missingTagIndices) {
+                                if (System.currentTimeMillis() >= deadline) break
+                                val cur = mutable[idx]
+                                val tags = AudioTagReader.readFromUri(ctx, cur.uri, cur.extension.lowercase())
+                                mutable[idx] = cur.copy(
+                                    title = if (cur.isCueTrack) cur.title else tags.title.ifBlank { cur.title },
+                                    artist = tags.artist.ifBlank { tags.albumArtist.ifBlank { cur.artist } },
+                                    album = tags.album.ifBlank { cur.album },
+                                    albumArtist = tags.albumArtist.ifBlank { cur.albumArtist },
+                                    trackNumber = if (cur.isCueTrack) cur.trackNumber else if (tags.trackNumber > 0) tags.trackNumber else cur.trackNumber,
+                                    discNumber = if (tags.discNumber > 0) tags.discNumber else cur.discNumber,
+                                    year = tags.year.ifBlank { cur.year },
+                                    genre = tags.genre.ifBlank { cur.genre },
+                                    durationMs = if (cur.isCueTrack) cur.durationMs else if (tags.durationMs > 0L) tags.durationMs else cur.durationMs,
+                                    sampleRate = if (tags.sampleRate > 0) tags.sampleRate else cur.sampleRate,
+                                    bitsPerSample = if (tags.bitsPerSample > 0) tags.bitsPerSample else cur.bitsPerSample,
+                                    tagsLoaded = true
+                                )
+                                srcChanged = true
+                                batchCount++
+                                if (batchCount % 50 == 0) {
+                                    sourceTracksCache[srcId] = AudioTagEditor.applyOverrides(ctx, mutable)
+                                    rebuildMergedLibrary(triggerHiResBackfill = false)
+                                }
+                            }
+                            if (srcChanged) {
+                                val applied = AudioTagEditor.applyOverrides(ctx, mutable)
+                                mutable.clear()
+                                mutable.addAll(applied)
+                            }
+                        }
+                    }
+
+                    // Phase B: Group remaining unknown-format tracks by (folder/album + ext) to probe 1 representative per group
                     val groups = LinkedHashMap<String, MutableList<Int>>()
-                    for (i in list.indices) {
-                        val t = list[i]
+                    for (i in mutable.indices) {
+                        val t = mutable[i]
                         if (t.sampleRate > 0 || t.bitsPerSample > 0) continue
                         val ext = t.extension.lowercase()
                         if (ext in AudioHeaderProbe.DSD_EXTS || ext in AudioHeaderProbe.PROBABLE_HIRES_EXTS) {
@@ -1631,53 +1781,52 @@ object AudioPlaybackEngine {
                             groups.getOrPut(groupKey) { ArrayList() }.add(i)
                         }
                     }
-                    if (groups.isEmpty()) continue
 
-                    val mutable = list.toMutableList()
-                    var srcChanged = false
-                    val isSmbSrc = smbMap.containsKey(srcId)
-
-                    if (isSmbSrc) {
-                        val srv = smbMap[srcId] ?: continue
-                        val reqs = ArrayList<Pair<String, String>>()
-                        val pathToGroup = HashMap<String, List<Int>>()
-                        for ((_, idxs) in groups) {
-                            val rep = mutable[idxs.first()]
-                            val ext = rep.extension.lowercase()
-                            if (ext in AudioHeaderProbe.DSD_EXTS) {
-                                for (idx in idxs) {
-                                    mutable[idx] = mutable[idx].copy(sampleRate = 88200, bitsPerSample = 1)
+                    if (groups.isNotEmpty()) {
+                        if (isSmbSrc) {
+                            val srv = smbMap[srcId]
+                            if (srv != null) {
+                                val reqs = ArrayList<Pair<String, String>>()
+                                val pathToGroup = HashMap<String, List<Int>>()
+                                for ((_, idxs) in groups) {
+                                    val rep = mutable[idxs.first()]
+                                    val ext = rep.extension.lowercase()
+                                    if (ext in AudioHeaderProbe.DSD_EXTS) {
+                                        for (idx in idxs) {
+                                            mutable[idx] = mutable[idx].copy(sampleRate = 88200, bitsPerSample = 1)
+                                        }
+                                        srcChanged = true
+                                    } else if (!rep.smbPath.isNullOrBlank()) {
+                                        reqs.add(rep.smbPath to ext)
+                                        pathToGroup[rep.smbPath] = idxs
+                                    }
                                 }
-                                srcChanged = true
-                            } else if (!rep.smbPath.isNullOrBlank()) {
-                                reqs.add(rep.smbPath to ext)
-                                pathToGroup[rep.smbPath] = idxs
+                                if (reqs.isNotEmpty()) {
+                                    val probed = SmbClientManager.probeSmbHeadersBatch(srv, reqs, budgetMs = 15000L)
+                                    for ((path, pair) in probed) {
+                                        val (sr, bps) = pair
+                                        if (sr > 0 || bps > 0) {
+                                            pathToGroup[path]?.forEach { idx ->
+                                                mutable[idx] = mutable[idx].copy(sampleRate = sr, bitsPerSample = bps)
+                                            }
+                                            srcChanged = true
+                                        }
+                                    }
+                                }
                             }
-                        }
-                        if (reqs.isNotEmpty()) {
-                            val probed = SmbClientManager.probeSmbHeadersBatch(srv, reqs, budgetMs = 15000L)
-                            for ((path, pair) in probed) {
-                                val (sr, bps) = pair
+                        } else {
+                            val deadline = System.currentTimeMillis() + 15000L
+                            for ((_, idxs) in groups) {
+                                if (System.currentTimeMillis() >= deadline) break
+                                val rep = mutable[idxs.first()]
+                                val ext = rep.extension.lowercase()
+                                val (sr, bps) = AudioHeaderProbe.probeUri(ctx, rep.uri, ext)
                                 if (sr > 0 || bps > 0) {
-                                    pathToGroup[path]?.forEach { idx ->
+                                    for (idx in idxs) {
                                         mutable[idx] = mutable[idx].copy(sampleRate = sr, bitsPerSample = bps)
                                     }
                                     srcChanged = true
                                 }
-                            }
-                        }
-                    } else {
-                        val deadline = System.currentTimeMillis() + 15000L
-                        for ((_, idxs) in groups) {
-                            if (System.currentTimeMillis() >= deadline) break
-                            val rep = mutable[idxs.first()]
-                            val ext = rep.extension.lowercase()
-                            val (sr, bps) = AudioHeaderProbe.probeUri(ctx, rep.uri, ext)
-                            if (sr > 0 || bps > 0) {
-                                for (idx in idxs) {
-                                    mutable[idx] = mutable[idx].copy(sampleRate = sr, bitsPerSample = bps)
-                                }
-                                srcChanged = true
                             }
                         }
                     }
@@ -2051,8 +2200,15 @@ object AudioPlaybackEngine {
         if (h != 0L) {
             AurallisNative.nativeSetForeground(h, foreground)
         }
-        // Expand Direct USB ring watermark 300ms -> 800ms immediately on background transition!
+        // Expand Direct USB ring watermark 300ms -> 2500ms immediately on background transition!
         try { activeSink?.setBackgroundMode(!foreground) } catch (_: Throwable) {}
+    }
+
+    fun setLockScreenVisible(visible: Boolean) {
+        lockScreenVisible.set(visible)
+        if (visible && _uiState.value.isPlaying) {
+            _uiState.update { it.copy(positionSec = currentTrackPosSec.get()) }
+        }
     }
 
     private fun requestAudioFocus(ctx: Context) {
@@ -2167,7 +2323,11 @@ object AudioPlaybackEngine {
             while (true) {
                 try {
                     // Pause 30 Hz UI telemetry completely in background to eliminate GC & CPU wakeups!
+                    // Keep lightweight 4 Hz playback position sync while LockScreenActivity is visible.
                     if (!appInForeground.get()) {
+                        if (lockScreenVisible.get() && _uiState.value.isPlaying && !_uiState.value.isPaused) {
+                            _uiState.update { it.copy(positionSec = currentTrackPosSec.get()) }
+                        }
                         Thread.sleep(250)
                         lastTickMs = System.currentTimeMillis()
                         continue
@@ -2488,7 +2648,7 @@ object AudioPlaybackEngine {
         val item = TrackItem(uri = uri, title = title, fileName = name, extension = ext)
         val list = _uiState.value.tracks + item
         _uiState.update { it.copy(tracks = list, errorMessage = null) }
-        playIndex(list.lastIndex)
+        playIndex(list.lastIndex, queueIndices = listOf(list.lastIndex))
     }
 
     fun loadFolderTree(context: Context, treeUri: Uri, persist: Boolean = true) {
@@ -2516,6 +2676,117 @@ object AudioPlaybackEngine {
         rescanLocalFolder(context, folder.id)
     }
 
+    /**
+     * Edits metadata tags on one or more local non-CUE audio files (single track or album batch).
+     * Safely writes embedded tags directly to local FLAC/MP3/DSF/WAV/AIFF when writable,
+     * persists an override fallback otherwise, and refreshes the in-memory library & NDJSON cache.
+     */
+    fun editLocalTracksMetadata(
+        context: Context,
+        targets: List<TrackItem>,
+        req: MetadataEditRequest,
+        onComplete: (String) -> Unit
+    ) {
+        val editable = targets.filter { !it.isSmb && !it.isCueTrack }
+        if (editable.isEmpty()) {
+            onComplete("編集できるローカル楽曲がありません")
+            return
+        }
+        val appCtx = context.applicationContext
+        Thread({
+            try {
+                // If one of the target URIs is currently being decoded, pause/stop briefly to avoid inode truncation glitches
+                val stBefore = _uiState.value
+                val playingTrack = stBefore.tracks.getOrNull(stBefore.currentIndex)
+                val targetUris = editable.map { it.uri.toString() }.toSet()
+                val resumePlaying = stBefore.isPlaying && playingTrack != null && playingTrack.uri.toString() in targetUris
+                val resumeKey = playingTrack?.stableKey
+                val resumePos = currentTrackPosSec.get()
+                val resumeWasPaused = stBefore.isPaused
+                if (resumePlaying) {
+                    keepUsbOpenForSwitch.set(true)
+                    stopInternal(clearState = false)
+                }
+
+                var wroteFileCount = 0
+                var fallbackCount = 0
+                var lastMessage = ""
+                val updatedByKey = HashMap<String, TrackItem>(editable.size)
+                val updatedByUri = HashMap<String, TrackItem>(editable.size)
+                val touchedSources = LinkedHashSet<String>()
+
+                for (t in editable) {
+                    val outcome = AudioTagEditor.writeToLocalUri(appCtx, t.uri, t.extension, req)
+                    val updated = AudioTagEditor.applyRequestToTrack(t, req)
+                    if (outcome.writtenToFile) {
+                        wroteFileCount++
+                        AudioTagEditor.clearOverride(appCtx, updated.stableKey)
+                    } else {
+                        fallbackCount++
+                        AudioTagEditor.saveOverride(appCtx, updated.stableKey, updated)
+                    }
+                    lastMessage = outcome.message
+                    updatedByKey[t.stableKey] = updated
+                    updatedByUri[t.uri.toString()] = updated
+                    if (t.sourceId.isNotBlank()) touchedSources.add(t.sourceId)
+                }
+
+                for (srcId in touchedSources) {
+                    val list = sourceTracksCache[srcId] ?: continue
+                    val nextList = list.map { cur ->
+                        val rep = updatedByKey[cur.stableKey] ?: updatedByUri[cur.uri.toString()]
+                        if (rep != null && !cur.isCueTrack) {
+                            cur.copy(
+                                title = rep.title,
+                                artist = rep.artist,
+                                album = rep.album,
+                                albumArtist = rep.albumArtist,
+                                trackNumber = rep.trackNumber,
+                                discNumber = rep.discNumber,
+                                year = rep.year,
+                                genre = rep.genre,
+                                tagsLoaded = true
+                            )
+                        } else cur
+                    }
+                    sourceTracksCache[srcId] = nextList
+                    if (srcId != MEDIA_STORE_SOURCE_ID) {
+                        SmbClientManager.saveTrackIndexCache(appCtx, srcId, nextList)
+                    }
+                }
+
+                rebuildMergedLibrary(triggerHiResBackfill = false)
+
+                if (resumePlaying && resumeKey != null) {
+                    val idxNow = _uiState.value.tracks.indexOfFirst { it.stableKey == resumeKey }
+                    if (idxNow >= 0) {
+                        playIndex(idxNow, startAtSec = resumePos)
+                        if (resumeWasPaused) {
+                            pausedFlag.set(true)
+                            _uiState.update { it.copy(isPaused = true) }
+                        }
+                    }
+                } else if (stBefore.isPlaying) {
+                    updateServiceNotification(appCtx)
+                }
+
+                val summary = when {
+                    editable.size == 1 -> lastMessage
+                    wroteFileCount == editable.size -> "${wroteFileCount} 曲のファイル本体とライブラリを更新しました"
+                    wroteFileCount > 0 -> "${wroteFileCount} 曲をファイル書込・${fallbackCount} 曲をライブラリ更新しました"
+                    else -> "${fallbackCount} 曲のライブラリ表示を更新しました（ファイル書込権限なし）"
+                }
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    onComplete(summary)
+                }
+            } catch (t: Throwable) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    onComplete("メタ情報の更新に失敗しました: ${t.message ?: t.javaClass.simpleName}")
+                }
+            }
+        }, "AurallisTagEdit").start()
+    }
+
     private fun scanLocalFolderTracks(
         context: Context,
         folder: LocalFolderConfig,
@@ -2524,7 +2795,7 @@ object AudioPlaybackEngine {
         val root = DocumentFile.fromTreeUri(context, Uri.parse(folder.uriString)) ?: return emptyList()
         val rootName = root.name?.takeIf { it.isNotBlank() } ?: folder.label
         val found = ArrayList<TrackItem>(1024)
-        val supported = setOf("wav", "wave", "flac", "dsf", "aif", "aiff", "aifc", "mp3", "m4a", "aac", "ogg", "opus")
+        val supported = setOf("wav", "wave", "flac", "dsf", "dff", "aif", "aiff", "aifc", "mp3", "m4a", "aac", "ogg", "opus")
         val imageExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
         val coverPriority = listOf(
             "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
@@ -2549,6 +2820,7 @@ object AudioPlaybackEngine {
             }
             val subDirs = ArrayList<Pair<DocumentFile, String>>()
             val audioFiles = ArrayList<Pair<DocumentFile, String>>()
+            val cueFiles = ArrayList<Pair<DocumentFile, String>>()
             var bestCoverUri: Uri? = null
             var bestCoverRank = Int.MAX_VALUE
 
@@ -2563,6 +2835,8 @@ object AudioPlaybackEngine {
                     val ext = lower.substringAfterLast('.', "")
                     if (ext in supported) {
                         audioFiles.add(f to name)
+                    } else if (ext == "cue") {
+                        cueFiles.add(f to name)
                     } else if (ext in imageExts) {
                         val exactRank = coverPriority.indexOf(lower)
                         val rank = when {
@@ -2580,13 +2854,23 @@ object AudioPlaybackEngine {
 
             val folderCoverStr = bestCoverUri?.toString()
             val curFolder = node.relSegs.lastOrNull() ?: rootName
-            val parentFolder = if (node.relSegs.size >= 2) node.relSegs[node.relSegs.size - 2] else ""
-            // Probe 1 representative file per extension in this folder (10x faster, covers huge libraries!)
+            val (inferredFolderAlbum, inferredFolderArtist) = AudioTagReader.inferAlbumAndArtistFromPath(node.relSegs, rootName)
             val probedByExt = HashMap<String, Pair<Int, Int>>()
+            val folderTracks = ArrayList<TrackItem>(audioFiles.size)
+            val embeddedCueByFile = HashMap<String, String>()
+            val trackNumRegex = Regex("^(\\d{1,3})[.\\-_\\s]+(.+)$")
+
             for ((f, name) in audioFiles) {
                 val ext = name.substringAfterLast('.', "").lowercase()
-                val fallbackTitle = name.substringBeforeLast('.')
+                val rawStem = name.substringBeforeLast('.')
+                val fallbackTitle = AudioTagReader.cleanFilenameTitle(name).ifBlank { rawStem }
+                val parsedTrackNum = trackNumRegex.find(rawStem.trim())?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val tags = AudioTagReader.readFromUri(context, f.uri, ext)
+                if (tags.embeddedCueSheet.isNotBlank()) {
+                    embeddedCueByFile[name.lowercase()] = tags.embeddedCueSheet
+                }
                 val (sr, bps) = when {
+                    tags.sampleRate > 0 || tags.bitsPerSample > 0 -> tags.sampleRate to tags.bitsPerSample
                     ext in AudioHeaderProbe.DSD_EXTS -> 88200 to 1
                     ext in AudioHeaderProbe.PROBABLE_HIRES_EXTS -> {
                         probedByExt.getOrPut(ext) {
@@ -2599,22 +2883,88 @@ object AudioPlaybackEngine {
                     }
                     else -> 0 to 0
                 }
-                found.add(
+                val resolvedAlbum = tags.album.ifBlank { inferredFolderAlbum.ifBlank { curFolder } }
+                val (_, resolvedFolderArtist) = AudioTagReader.inferAlbumAndArtistFromPath(node.relSegs, rootName, resolvedAlbum)
+                val resolvedArtist = tags.artist.ifBlank {
+                    tags.albumArtist.ifBlank {
+                        resolvedFolderArtist.ifBlank { inferredFolderArtist }
+                    }
+                }
+                folderTracks.add(
                     TrackItem(
                         uri = f.uri,
-                        title = fallbackTitle,
-                        artist = parentFolder,
-                        album = curFolder,
+                        title = tags.title.ifBlank { fallbackTitle },
+                        artist = resolvedArtist,
+                        album = resolvedAlbum,
+                        albumArtist = tags.albumArtist,
                         fileName = name,
                         extension = ext,
                         folderName = curFolder,
                         relativePath = node.relSegs,
+                        trackNumber = if (tags.trackNumber > 0) tags.trackNumber else parsedTrackNum,
+                        discNumber = tags.discNumber,
+                        year = tags.year,
+                        genre = tags.genre,
+                        durationMs = tags.durationMs,
                         sampleRate = sr,
                         bitsPerSample = bps,
                         localCoverUri = folderCoverStr,
+                        tagsLoaded = true,
                         sourceId = folder.id
                     )
                 )
+            }
+
+            // Expand external .cue sheets first, then embedded FLAC CUESHEET comments
+            val claimedLower = HashSet<String>()
+            if (cueFiles.isNotEmpty() && folderTracks.isNotEmpty()) {
+                for ((cueDoc, cueName) in cueFiles) {
+                    val cueBytes = try {
+                        context.contentResolver.openInputStream(cueDoc.uri)?.use { inp ->
+                            val baos = java.io.ByteArrayOutputStream(4096)
+                            val buf = ByteArray(4096)
+                            var total = 0
+                            while (total < 4 * 1024 * 1024) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                baos.write(buf, 0, n)
+                                total += n
+                            }
+                            baos.toByteArray()
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    } ?: continue
+                    val res = CueSheetParser.parseBytes(
+                        bytes = cueBytes,
+                        cueFileName = cueName,
+                        cueSourceId = cueDoc.uri.toString(),
+                        folderAudioTracks = folderTracks
+                    )
+                    if (res.cueTracks.isNotEmpty()) {
+                        found.addAll(res.cueTracks)
+                        claimedLower.addAll(res.claimedFileNamesLower)
+                    }
+                }
+            }
+            for (t in folderTracks) {
+                val low = t.fileName.lowercase()
+                if (low in claimedLower) continue
+                val embCue = embeddedCueByFile[low]
+                if (!embCue.isNullOrBlank()) {
+                    val res = CueSheetParser.parseText(
+                        cueText = embCue,
+                        cueFileName = t.fileName,
+                        cueSourceId = t.uri.toString(),
+                        folderAudioTracks = listOf(t),
+                        forcedBackingTrack = t
+                    )
+                    if (res.cueTracks.size >= 2) {
+                        found.addAll(res.cueTracks)
+                        continue
+                    }
+                }
+                found.add(t)
             }
             val now = System.currentTimeMillis()
             if (now - lastProgMs >= 200L) {
@@ -2627,7 +2977,7 @@ object AudioPlaybackEngine {
             }
         }
         onProgress(found.size)
-        return found
+        return AudioTagEditor.applyOverrides(context, found)
     }
 
     private fun queryMediaStoreTracks(context: Context): List<TrackItem> {
@@ -2715,12 +3065,13 @@ object AudioPlaybackEngine {
                         durationMs = durMs,
                         sampleRate = sr,
                         bitsPerSample = bps,
+                        tagsLoaded = true,
                         sourceId = MEDIA_STORE_SOURCE_ID
                     )
                 )
             }
         }
-        return found
+        return AudioTagEditor.applyOverrides(context, found)
     }
 
     fun loadFromMediaStore(context: Context) {
@@ -3122,11 +3473,17 @@ object AudioPlaybackEngine {
             _uiState.update { it.copy(isPlaying = false, isPaused = false, errorMessage = msg) }
             return
         }
+        val targetTrack = tracks[index]
         if (queueIndices != null && queueIndices.isNotEmpty()) {
-            activeQueueIndices = queueIndices.filter { it in tracks.indices }
-        } else if (activeQueueIndices.isEmpty() || index !in activeQueueIndices) {
-            activeQueueIndices = tracks.indices.toList()
+            val keys = queueIndices.mapNotNull { tracks.getOrNull(it)?.stableKey }.distinct()
+            activeQueueKeys = if (targetTrack.stableKey in keys) keys else listOf(targetTrack.stableKey) + keys
+        } else {
+            val curKeys = activeQueueKeys
+            if (curKeys.isEmpty() || targetTrack.stableKey !in curKeys) {
+                activeQueueKeys = buildAlbumQueueKeysForTrack(targetTrack, tracks)
+            }
         }
+        val queueSnapshot = activeQueueKeys
         val prevIdx = _uiState.value.currentIndex
         if (prevIdx in tracks.indices && prevIdx != index) {
             shuffleHistory.addLast(prevIdx)
@@ -3152,6 +3509,7 @@ object AudioPlaybackEngine {
 
         _uiState.update {
             it.copy(
+                activeQueueKeys = queueSnapshot,
                 currentIndex = index,
                 isPlaying = true,
                 isPaused = false,
@@ -3176,9 +3534,100 @@ object AudioPlaybackEngine {
         }
     }
 
-    private fun resolveEffectiveQueue(tracksSize: Int): List<Int> {
-        val q = activeQueueIndices.filter { it in 0 until tracksSize }
-        return if (q.isNotEmpty()) q else (0 until tracksSize).toList()
+    fun addTracksToQueue(items: List<TrackItem>): Int {
+        if (items.isEmpty()) return 0
+        val st = _uiState.value
+        val cur = activeQueueKeys.toMutableList()
+        if (cur.isEmpty() && st.currentIndex in st.tracks.indices) {
+            cur.add(st.tracks[st.currentIndex].stableKey)
+        }
+        val existing = cur.toHashSet()
+        var added = 0
+        for (item in items) {
+            if (existing.add(item.stableKey)) {
+                cur.add(item.stableKey)
+                added++
+            }
+        }
+        if (added > 0) {
+            val nextKeys = cur.toList()
+            activeQueueKeys = nextKeys
+            _uiState.update { it.copy(activeQueueKeys = nextKeys) }
+        }
+        return added
+    }
+
+    fun removeQueueItemAt(pos: Int) {
+        val cur = activeQueueKeys.toMutableList()
+        if (pos !in cur.indices) return
+        val removedKey = cur.removeAt(pos)
+        val nextKeys = cur.toList()
+        activeQueueKeys = nextKeys
+        _uiState.update { it.copy(activeQueueKeys = nextKeys) }
+
+        val st = _uiState.value
+        val curPlayingKey = st.tracks.getOrNull(st.currentIndex)?.stableKey
+        if (st.isPlaying && curPlayingKey == removedKey) {
+            if (nextKeys.isEmpty()) {
+                stop()
+            } else {
+                val nextKey = nextKeys[pos.coerceAtMost(nextKeys.lastIndex)]
+                val nextIdx = st.tracks.indexOfFirst { it.stableKey == nextKey }
+                if (nextIdx >= 0) playIndex(nextIdx) else stop()
+            }
+        }
+    }
+
+    fun moveQueueItem(fromPos: Int, toPos: Int) {
+        val cur = activeQueueKeys.toMutableList()
+        if (fromPos !in cur.indices || toPos !in cur.indices || fromPos == toPos) return
+        val moved = cur.removeAt(fromPos)
+        cur.add(toPos, moved)
+        val nextKeys = cur.toList()
+        activeQueueKeys = nextKeys
+        _uiState.update { it.copy(activeQueueKeys = nextKeys) }
+    }
+
+    fun playQueueItemAt(pos: Int) {
+        val key = activeQueueKeys.getOrNull(pos) ?: return
+        val idx = _uiState.value.tracks.indexOfFirst { it.stableKey == key }
+        if (idx >= 0) {
+            playIndex(idx)
+        }
+    }
+
+    private fun buildAlbumQueueKeysForTrack(target: TrackItem, tracks: List<TrackItem>): List<String> {
+        val targetAlbumKey = target.album.ifBlank { target.folderName.ifBlank { "Single / Unknown" } }
+        val sameAlbum = tracks
+            .filter { t -> t.album.ifBlank { t.folderName.ifBlank { "Single / Unknown" } } == targetAlbumKey }
+            .sortedWith(
+                compareBy<TrackItem> {
+                    if (it.discNumber > 0) it.discNumber else 0
+                }.thenBy {
+                    if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE
+                }.thenBy {
+                    it.cueStartSec
+                }.thenBy {
+                    it.fileName.lowercase()
+                }
+            )
+            .map { it.stableKey }
+            .distinct()
+        return if (target.stableKey in sameAlbum) sameAlbum else listOf(target.stableKey)
+    }
+
+    private fun resolveEffectiveQueue(tracks: List<TrackItem>, anchorIndex: Int = -1): List<Int> {
+        if (tracks.isEmpty()) return emptyList()
+        val indexByKey = HashMap<String, Int>(tracks.size * 2)
+        for (i in tracks.indices) {
+            indexByKey.putIfAbsent(tracks[i].stableKey, i)
+        }
+        val q = activeQueueKeys.mapNotNull { indexByKey[it] }
+        if (q.isNotEmpty()) return q
+        val anchorTrack = tracks.getOrNull(anchorIndex) ?: return emptyList()
+        val albumKeys = buildAlbumQueueKeysForTrack(anchorTrack, tracks)
+        activeQueueKeys = albumKeys
+        return albumKeys.mapNotNull { indexByKey[it] }
     }
 
     private fun pickNextTrackIndex(currentIndex: Int, autoAdvance: Boolean): Int? {
@@ -3187,7 +3636,7 @@ object AudioPlaybackEngine {
         if (autoAdvance && st.repeatMode == RepeatMode.ONE) {
             return currentIndex
         }
-        val queue = resolveEffectiveQueue(st.tracks.size)
+        val queue = resolveEffectiveQueue(st.tracks, anchorIndex = currentIndex)
         if (queue.isEmpty()) return null
         if (st.shuffleEnabled) {
             if (queue.size == 1) {
@@ -3265,7 +3714,7 @@ object AudioPlaybackEngine {
                 return
             }
         }
-        val queue = resolveEffectiveQueue(st.tracks.size)
+        val queue = resolveEffectiveQueue(st.tracks, anchorIndex = st.currentIndex)
         if (queue.isEmpty()) return
         val pos = queue.indexOf(st.currentIndex)
         val prev = if (pos <= 0) queue.last() else queue[pos - 1]
@@ -3321,6 +3770,7 @@ object AudioPlaybackEngine {
                     isPaused = false,
                     positionSec = 0.0,
                     inputInfo = "停止中",
+                    inputBitrateInfo = "",
                     outputInfo = "-",
                     bitPerfectActive = false,
                     rtSpeed = 0.0,
@@ -3799,13 +4249,23 @@ object AudioPlaybackEngine {
                     "organic=${cfg.organic.enabled}(active=${cfg.organic.enabled && (out.effectiveMode != OutputMode.PCM || actualOutRate >= 176400)})"
             )
 
-            // Perform any initial startAtSec seek synchronously BEFORE launching the decode producer thread
-            var framesReadTotal = 0L
-            pendingSeekSec.getAndSet(null)?.let { seekSec ->
-                decoder.seek(seekSec)
-                framesReadTotal = (seekSec * info.sampleRate).toLong()
-                currentTrackPosSec.set(seekSec)
+            // CUE sheet track boundaries (track-relative time 0..effectiveDuration mapped to [cueStartSec, cueEndSec])
+            val cueStartSec = if (upnpMeta == null && track != null && track.isCueTrack) {
+                track.cueStartSec.coerceAtLeast(0.0)
+            } else 0.0
+            val cueEndSec = if (upnpMeta == null && track != null && track.isCueTrack && track.cueEndSec > cueStartSec + 0.1) {
+                track.cueEndSec
+            } else 0.0
+            val cueEndFrame = if (cueEndSec > 0.0) (cueEndSec * info.sampleRate).toLong() else Long.MAX_VALUE
+
+            // Perform any initial startAtSec + cueStartSec seek synchronously BEFORE launching the decode producer thread
+            val initialRelSec = (pendingSeekSec.getAndSet(null) ?: 0.0).coerceAtLeast(0.0)
+            val initialAbsSec = cueStartSec + initialRelSec
+            var framesReadTotal = (initialRelSec * info.sampleRate).toLong()
+            if (initialAbsSec > 0.001) {
+                decoder.seek(initialAbsSec)
             }
+            currentTrackPosSec.set(initialRelSec)
 
             // Dedicated producer thread + ~1000ms bounded stereo float ring buffer to isolate SAF/SMB/HTTP I/O jitter
             val chunkFrames = 1024
@@ -3825,12 +4285,14 @@ object AudioPlaybackEngine {
                 } catch (_: Throwable) {}
                 decodeTidAtomic.set(Process.myTid())
                 val decBuf = FloatArray(chunkFrames * 2)
+                var decAbsFrames = (initialAbsSec * info.sampleRate).toLong()
                 var hitEof = false
                 try {
                     while (!decodeStop.get() && !isStopped()) {
                         val sReq = decodeSeekTarget.get()
                         if (sReq != null) {
                             decoder.seek(sReq)
+                            decAbsFrames = (sReq * info.sampleRate).toLong()
                             dRing.clearForSeek()
                             hitEof = false
                             decodeSeekTarget.compareAndSet(sReq, null)
@@ -3841,8 +4303,19 @@ object AudioPlaybackEngine {
                             try { Thread.sleep(10) } catch (_: InterruptedException) { break }
                             continue
                         }
+                        val wantFrames = if (cueEndFrame < Long.MAX_VALUE) {
+                            val remain = cueEndFrame - decAbsFrames
+                            if (remain <= 0L) {
+                                dRing.markEof()
+                                hitEof = true
+                                continue
+                            }
+                            minOf(chunkFrames.toLong(), remain).toInt()
+                        } else {
+                            chunkFrames
+                        }
                         val t0 = System.nanoTime()
-                        val got = decoder.readStereoFloat(decBuf, chunkFrames)
+                        val got = decoder.readStereoFloat(decBuf, wantFrames)
                         val dt = System.nanoTime() - t0
                         decNsSum.addAndGet(dt)
                         decCalls.incrementAndGet()
@@ -3855,8 +4328,13 @@ object AudioPlaybackEngine {
                             hitEof = true
                             continue
                         }
+                        decAbsFrames += got.toLong()
                         dRing.writeBlocking(decBuf, got) {
                             decodeStop.get() || isStopped() || decodeSeekTarget.get() != null
+                        }
+                        if (cueEndFrame < Long.MAX_VALUE && decAbsFrames >= cueEndFrame) {
+                            dRing.markEof()
+                            hitEof = true
                         }
                     }
                 } catch (t: Throwable) {
@@ -3911,7 +4389,7 @@ object AudioPlaybackEngine {
             val shortCodec = when {
                 info.codecLabel.startsWith("FLAC") -> "FLAC"
                 info.codecLabel.startsWith("WAV") -> "WAV"
-                info.codecLabel.startsWith("DSF") -> "DSD"
+                info.codecLabel.startsWith("DSF") || info.codecLabel.startsWith("DFF") -> "DSD"
                 else -> info.codecLabel
             }
             val compactIn = if (info.bitsPerSample > 0) "$shortCodec $rateKhzIn/${info.bitsPerSample}bit" else "$shortCodec $rateKhzIn"
@@ -3942,20 +4420,34 @@ object AudioPlaybackEngine {
             }
             val tagSuffix = " [${out.backendTag}]"
             val extLower = track?.extension?.lowercase() ?: ""
-            val isTrackHiRes = extLower == "dsf" || info.codecLabel.startsWith("DSF") || info.sampleRate > 48000 || info.bitsPerSample >= 24
+            val isTrackDsd = extLower == "dsf" || extLower == "dff" || info.codecLabel.startsWith("DSF") || info.codecLabel.startsWith("DFF")
+            val isTrackHiRes = isTrackDsd || info.sampleRate > 48000 || info.bitsPerSample >= 24
             val isNativePassthrough = (out.effectiveMode == OutputMode.PCM && actualOutRate == info.sampleRate)
-            val resolvedDuration = if (info.durationSec > 0.5) info.durationSec else (upnpMeta?.durationSec ?: 0.0)
+            val resolvedDuration = when {
+                upnpMeta == null && track != null && track.isCueTrack -> {
+                    if (cueEndSec > cueStartSec) (cueEndSec - cueStartSec)
+                    else (info.durationSec - cueStartSec).coerceAtLeast(0.0)
+                }
+                info.durationSec > 0.5 -> info.durationSec
+                else -> upnpMeta?.durationSec ?: 0.0
+            }
             val inPrefix = if (upnpMeta != null) "[UPnP] " else ""
+            val bitrateStr = if (info.bitrateKbps > 0) "${info.bitrateKbps} kbps" else ""
+            if (upnpMeta == null && track != null) {
+                PlaybackHistoryStore.recordPlayStart(track)
+            }
 
             _uiState.update {
                 it.copy(
                     durationSec = resolvedDuration,
                     inputInfo = "$inPrefix$compactIn",
+                    inputBitrateInfo = bitrateStr,
                     outputInfo = "$modeLabel$tagSuffix",
                     compactInputInfo = compactIn,
                     compactOutputInfo = compactOut,
                     isNativePassthrough = isNativePassthrough,
                     currentTrackHiRes = isTrackHiRes,
+                    currentTrackDsd = isTrackDsd,
                     bitPerfectActive = out.bitPerfect,
                     activeShaperOrder = effShaperOrder
                 )
@@ -4010,15 +4502,16 @@ object AudioPlaybackEngine {
 
                 val seekReq = pendingSeekSec.getAndSet(null)
                 if (seekReq != null) {
+                    val clampedRel = if (resolvedDuration > 0.5) seekReq.coerceIn(0.0, resolvedDuration) else seekReq.coerceAtLeast(0.0)
                     val beforeAck = decodeSeekAck.get()
-                    decodeSeekTarget.set(seekReq)
+                    decodeSeekTarget.set(cueStartSec + clampedRel)
                     dRing.clearForSeek()
                     val seekDeadline = System.currentTimeMillis() + 2000L
                     while (decodeSeekAck.get() == beforeAck && !isStopped() && System.currentTimeMillis() < seekDeadline) {
                         try { Thread.sleep(2) } catch (_: InterruptedException) { break }
                     }
-                    framesReadTotal = (seekReq * info.sampleRate).toLong()
-                    currentTrackPosSec.set(seekReq)
+                    framesReadTotal = (clampedRel * info.sampleRate).toLong()
+                    currentTrackPosSec.set(clampedRel)
                     out.sink.flush()
                     if (out.effectiveMode != OutputMode.PCM) {
                         AurallisNative.nativeFadeIn(nativeHandle, 0.035)
@@ -4255,11 +4748,24 @@ object AudioPlaybackEngine {
             // Stop decode producer cleanly BEFORE fade-out so decoder is never accessed concurrently!
             decodeStop.set(true)
 
+            if (upnpMeta == null && track != null) {
+                val listenedSec = ((System.currentTimeMillis() - sessionStartMs) / 1000.0).coerceAtLeast(0.0)
+                val durForStats = resolvedDuration.coerceAtLeast(1.0)
+                if (completedNormally || listenedSec >= durForStats * 0.60 || listenedSec >= 35.0) {
+                    PlaybackHistoryStore.recordPlayComplete(track)
+                } else if (isStopped() && listenedSec < durForStats * 0.20 && listenedSec < 15.0) {
+                    PlaybackHistoryStore.recordSkip(track)
+                }
+            }
+
             // For DSD / DoP over Direct USB: execute a full cosine fade-out + parallel-pipeline silence flush
             // scaled to input sample rate (44.1k .. 192k) so the DAC receives a 100% ramped-to-zero DSD waveform
             // before seamless track handover or Alt-Setting teardown! (Skip if already paused & silent.)
+            val liveTrackIdx = track?.let { tr ->
+                _uiState.value.tracks.indexOfFirst { it.stableKey == tr.stableKey }
+            }?.takeIf { it >= 0 } ?: trackIndex
             val autoNextIdx = if (completedNormally && !isStopped() && upnpMeta == null) {
-                pickNextTrackIndex(trackIndex, autoAdvance = true)
+                pickNextTrackIndex(liveTrackIdx, autoAdvance = true)
             } else null
             val willHandoverUsb = (keepUsbOpenForSwitch.get() || autoNextIdx != null) &&
                 !safetyTripped &&
@@ -4346,11 +4852,21 @@ object AudioPlaybackEngine {
                     UpnpAvRenderer.notifyStateChanged()
                 }
             } else {
-                val nextIdx = pickNextTrackIndex(trackIndex, autoAdvance = true)
+                val liveTrackIdx = track?.let { tr ->
+                    _uiState.value.tracks.indexOfFirst { it.stableKey == tr.stableKey }
+                }?.takeIf { it >= 0 } ?: trackIndex
+                val nextIdx = pickNextTrackIndex(liveTrackIdx, autoAdvance = true)
                 if (nextIdx != null) {
                     playIndex(nextIdx)
                 } else {
-                    _uiState.update { it.copy(isPlaying = false, isPaused = false, rtSpeed = 0.0) }
+                    _uiState.update {
+                        it.copy(
+                            isPlaying = false,
+                            isPaused = false,
+                            rtSpeed = 0.0,
+                            inputBitrateInfo = ""
+                        )
+                    }
                     appContext?.let {
                         abandonAudioFocus(it)
                         it.stopService(Intent(it, PlaybackService::class.java))

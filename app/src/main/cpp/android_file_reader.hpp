@@ -21,10 +21,10 @@ struct NativeTrackInfo {
     unsigned channels = 0;
     unsigned bits_per_sample = 0;
     double duration_sec = 0.0;
-    int codec_id = 0; // 1=WAV PCM, 2=WAV Float, 3=AIFF, 4=DSF, 5=FLAC
+    int codec_id = 0; // 1=WAV PCM, 2=WAV Float, 3=AIFF, 4=DSF, 5=FLAC, 6=DFF
 };
 
-// Bit-exact native C++ reader for WAV (8/16/24/32 PCM & 32/64 IEEE Float), AIFF/AIFC, DSF (DSD64..256), and FLAC (dr_flac)
+// Bit-exact native C++ reader for WAV (8/16/24/32 PCM & 32/64 IEEE Float), AIFF/AIFC, DSF/DFF (DSD64..256), and FLAC (dr_flac)
 // operating on a dup()'d Android ParcelFileDescriptor so it works seamlessly with SAF content:// URIs.
 class AndroidNativeFileReader {
 public:
@@ -117,6 +117,12 @@ public:
         total_frames_ = 0;
         flac_pcm_buf_.clear();
         dsf_buf_.clear();
+        dff_buf_.clear();
+        dff_buf_pos_ = 0;
+        dff_buf_len_ = 0;
+        dff_bit_in_byte_ = 0;
+        dff_data_bytes_ = 0;
+        dff_bytes_left_ = 0;
         dsf_hist_l_.clear();
         dsf_hist_r_.clear();
         dsf_taps_.clear();
@@ -133,6 +139,7 @@ public:
             case Backend::wav:  return read_wav(out, max_frames);
             case Backend::aiff: return read_aiff(out, max_frames);
             case Backend::dsf:  return read_dsf(out, max_frames);
+            case Backend::dff:  return read_dff(out, max_frames);
             case Backend::flac: return read_flac(out, max_frames);
             default: return 0;
         }
@@ -161,6 +168,20 @@ public:
             std::fill(dsf_hist_r_.begin(), dsf_hist_r_.end(), 0.0);
             dsf_hist_pos_ = 0;
             pos_frames_ = target_frame;
+        } else if (backend_ == Backend::dff) {
+            const uint64_t target_frame = std::min<uint64_t>(total_frames_, static_cast<uint64_t>(std::llround(clamped * info_.sample_rate)));
+            const uint64_t target_bit = target_frame * dsf_decim_;
+            const uint64_t byte_off = (target_bit >> 3) * uint64_t(dsf_channels_);
+            const uint64_t clamped_off = std::min<uint64_t>(byte_off, dff_data_bytes_);
+            seek_abs(data_offset_ + clamped_off);
+            dff_bytes_left_ = dff_data_bytes_ - clamped_off;
+            dff_buf_pos_ = 0;
+            dff_buf_len_ = 0;
+            dff_bit_in_byte_ = static_cast<unsigned>(target_bit & 7u);
+            std::fill(dsf_hist_l_.begin(), dsf_hist_l_.end(), 0.0);
+            std::fill(dsf_hist_r_.begin(), dsf_hist_r_.end(), 0.0);
+            dsf_hist_pos_ = 0;
+            pos_frames_ = target_frame;
         }
     }
 
@@ -174,7 +195,7 @@ private:
         ~EnvScope() { self->cur_env_ = prev; }
     };
 
-    enum class Backend { none, wav, aiff, dsf, flac };
+    enum class Backend { none, wav, aiff, dsf, dff, flac };
     Backend backend_ = Backend::none;
     FILE* file_ = nullptr;
     JavaVM* jni_vm_ = nullptr;
@@ -206,6 +227,13 @@ private:
     size_t dsf_bit_pos_ = 0;
     bool dsf_block_loaded_ = false;
     std::vector<uint8_t> dsf_buf_;
+    // DFF (DSDIFF) state (shares FP64 FIR decimator with DSF)
+    std::vector<uint8_t> dff_buf_;
+    size_t dff_buf_pos_ = 0;
+    size_t dff_buf_len_ = 0;
+    unsigned dff_bit_in_byte_ = 0;
+    uint64_t dff_data_bytes_ = 0;
+    uint64_t dff_bytes_left_ = 0;
     std::vector<double> dsf_taps_, dsf_hist_l_, dsf_hist_r_;
     size_t dsf_hist_pos_ = 0;
 
@@ -214,10 +242,12 @@ private:
         if (ext_lower == "wav" || ext_lower == "wave") return try_open_wav();
         if (ext_lower == "aif" || ext_lower == "aiff" || ext_lower == "aifc") return try_open_aiff();
         if (ext_lower == "dsf") return try_open_dsf();
+        if (ext_lower == "dff") return try_open_dff();
         if (try_open_flac()) return true;
         if (seek_abs(0) && try_open_wav()) return true;
         if (seek_abs(0) && try_open_aiff()) return true;
         if (seek_abs(0) && try_open_dsf()) return true;
+        if (seek_abs(0) && try_open_dff()) return true;
         return false;
     }
 
@@ -298,6 +328,9 @@ private:
     static uint16_t rd_u16_be(const uint8_t* p) { return (uint16_t(p[0]) << 8) | uint16_t(p[1]); }
     static uint32_t rd_u32_be(const uint8_t* p) {
         return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+    }
+    static uint64_t rd_u64_be(const uint8_t* p) {
+        return (uint64_t(rd_u32_be(p)) << 32) | uint64_t(rd_u32_be(p + 4));
     }
     static double rd_ext80_be(const uint8_t* p) {
         int sign = (p[0] & 0x80) ? -1 : 1;
@@ -548,41 +581,15 @@ private:
         return got;
     }
 
-    bool try_open_dsf() {
-        uint8_t dsd_hdr[28]{};
-        if (!read_exact(dsd_hdr, 28) || std::memcmp(dsd_hdr, "DSD ", 4) != 0) return false;
-        uint8_t fmt[52]{};
-        if (!read_exact(fmt, 52) || std::memcmp(fmt, "fmt ", 4) != 0) return false;
-        const uint32_t fmt_ver = rd_u32_le(fmt + 12);
-        const uint32_t fmt_id = rd_u32_le(fmt + 16);
-        const uint32_t ch = rd_u32_le(fmt + 24);
-        const uint32_t dsd_rate = rd_u32_le(fmt + 28);
-        const uint32_t bps = rd_u32_le(fmt + 32);
-        const uint64_t sample_count = rd_u64_le(fmt + 36);
-        const uint32_t blk_bytes = rd_u32_le(fmt + 44);
-        if (fmt_ver != 1 || fmt_id != 0 || ch < 1 || ch > 2 || !blk_bytes || blk_bytes > 65536) return false;
-        if (bps != 1 && bps != 8) return false;
-
-        uint8_t data_hdr[12]{};
-        if (!read_exact(data_hdr, 12) || std::memcmp(data_hdr, "data", 4) != 0) return false;
-
+    unsigned init_dsd_decimator(uint32_t dsd_rate) {
         unsigned out_rate = 0;
         if (dsd_rate == 2822400) out_rate = 88200;
         else if (dsd_rate == 5644800 || dsd_rate == 11289600 || dsd_rate == 22579200) out_rate = 176400;
         else if (dsd_rate == 3072000) out_rate = 96000;
         else if (dsd_rate == 6144000 || dsd_rate == 12288000) out_rate = 192000;
-        else return false;
+        else return 0;
 
         dsf_decim_ = dsd_rate / out_rate;
-        dsf_channels_ = ch;
-        dsf_block_bytes_ = blk_bytes;
-        dsf_lsb_first_ = (bps == 1);
-        dsf_total_bits_ = sample_count;
-        dsf_cur_block_ = 0;
-        dsf_bit_pos_ = 0;
-        dsf_block_loaded_ = false;
-        data_offset_ = tell_pos();
-
         const size_t taps = std::min<size_t>(512, std::max<size_t>(128, dsf_decim_ * 4));
         dsf_taps_.assign(taps, 0.0);
         const double fc = 36000.0 / double(dsd_rate);
@@ -604,6 +611,38 @@ private:
         dsf_hist_l_.assign(taps, 0.0);
         dsf_hist_r_.assign(taps, 0.0);
         dsf_hist_pos_ = 0;
+        return out_rate;
+    }
+
+    bool try_open_dsf() {
+        uint8_t dsd_hdr[28]{};
+        if (!read_exact(dsd_hdr, 28) || std::memcmp(dsd_hdr, "DSD ", 4) != 0) return false;
+        uint8_t fmt[52]{};
+        if (!read_exact(fmt, 52) || std::memcmp(fmt, "fmt ", 4) != 0) return false;
+        const uint32_t fmt_ver = rd_u32_le(fmt + 12);
+        const uint32_t fmt_id = rd_u32_le(fmt + 16);
+        const uint32_t ch = rd_u32_le(fmt + 24);
+        const uint32_t dsd_rate = rd_u32_le(fmt + 28);
+        const uint32_t bps = rd_u32_le(fmt + 32);
+        const uint64_t sample_count = rd_u64_le(fmt + 36);
+        const uint32_t blk_bytes = rd_u32_le(fmt + 44);
+        if (fmt_ver != 1 || fmt_id != 0 || ch < 1 || ch > 2 || !blk_bytes || blk_bytes > 65536) return false;
+        if (bps != 1 && bps != 8) return false;
+
+        uint8_t data_hdr[12]{};
+        if (!read_exact(data_hdr, 12) || std::memcmp(data_hdr, "data", 4) != 0) return false;
+
+        const unsigned out_rate = init_dsd_decimator(dsd_rate);
+        if (!out_rate) return false;
+
+        dsf_channels_ = ch;
+        dsf_block_bytes_ = blk_bytes;
+        dsf_lsb_first_ = (bps == 1);
+        dsf_total_bits_ = sample_count;
+        dsf_cur_block_ = 0;
+        dsf_bit_pos_ = 0;
+        dsf_block_loaded_ = false;
+        data_offset_ = tell_pos();
         dsf_buf_.assign(size_t(blk_bytes) * ch, 0);
 
         backend_ = Backend::dsf;
@@ -611,6 +650,131 @@ private:
         pos_frames_ = 0;
         info_ = {out_rate, ch, 1, double(total_frames_) / double(out_rate), 4};
         return true;
+    }
+
+    bool try_open_dff() {
+        uint8_t frm[16]{};
+        if (!read_exact(frm, 16)) return false;
+        if (std::memcmp(frm, "FRM8", 4) != 0 || std::memcmp(frm + 12, "DSD ", 4) != 0) return false;
+        const uint64_t form_sz = rd_u64_be(frm + 4);
+        const uint64_t form_end = (form_sz > 4) ? (12ull + form_sz) : (1ull << 60);
+
+        uint32_t dsd_rate = 0;
+        uint16_t ch = 0;
+        bool is_dst_compressed = false;
+        uint64_t data_off = 0;
+        uint64_t data_sz = 0;
+        bool has_dsd = false;
+
+        int guard = 0;
+        while (tell_pos() + 12ull <= form_end && guard++ < 64) {
+            uint8_t chdr[12]{};
+            if (!read_exact(chdr, 12)) break;
+            const uint64_t csz = rd_u64_be(chdr + 4);
+            const uint64_t cpos = tell_pos();
+            if (std::memcmp(chdr, "PROP", 4) == 0 && csz >= 4) {
+                uint8_t ptype[4]{};
+                if (!read_exact(ptype, 4)) break;
+                if (std::memcmp(ptype, "SND ", 4) == 0) {
+                    const uint64_t prop_end = cpos + csz;
+                    int sguard = 0;
+                    while (tell_pos() + 12ull <= prop_end && sguard++ < 32) {
+                        uint8_t shdr[12]{};
+                        if (!read_exact(shdr, 12)) break;
+                        const uint64_t ssz = rd_u64_be(shdr + 4);
+                        const uint64_t spos = tell_pos();
+                        if (std::memcmp(shdr, "FS  ", 4) == 0 && ssz >= 4) {
+                            uint8_t b[4]{};
+                            if (read_exact(b, 4)) dsd_rate = rd_u32_be(b);
+                        } else if (std::memcmp(shdr, "CHNL", 4) == 0 && ssz >= 2) {
+                            uint8_t b[2]{};
+                            if (read_exact(b, 2)) ch = rd_u16_be(b);
+                        } else if (std::memcmp(shdr, "CMPR", 4) == 0 && ssz >= 4) {
+                            uint8_t b[4]{};
+                            if (read_exact(b, 4) && std::memcmp(b, "DSD ", 4) != 0) {
+                                is_dst_compressed = true;
+                            }
+                        }
+                        const uint64_t next_sub = spos + ssz + (ssz & 1ull);
+                        if (next_sub <= spos || !seek_abs(next_sub)) break;
+                    }
+                }
+            } else if (std::memcmp(chdr, "DSD ", 4) == 0 && csz > 0) {
+                data_off = cpos;
+                data_sz = csz;
+                has_dsd = true;
+            }
+            if (has_dsd && dsd_rate > 0 && ch > 0) break;
+            const uint64_t next_chunk = cpos + csz + (csz & 1ull);
+            if (next_chunk <= cpos || !seek_abs(next_chunk)) break;
+        }
+
+        if (!has_dsd || is_dst_compressed || ch < 1 || ch > 2 || !dsd_rate) return false;
+        const unsigned out_rate = init_dsd_decimator(dsd_rate);
+        if (!out_rate) return false;
+        if (!seek_abs(data_off)) return false;
+
+        dsf_channels_ = ch;
+        data_offset_ = data_off;
+        dff_data_bytes_ = data_sz - (data_sz % ch);
+        dff_bytes_left_ = dff_data_bytes_;
+        dff_buf_.assign(size_t(8192) * ch, 0);
+        dff_buf_pos_ = 0;
+        dff_buf_len_ = 0;
+        dff_bit_in_byte_ = 0;
+
+        dsf_total_bits_ = (dff_data_bytes_ / ch) * 8ull;
+        total_frames_ = dsf_total_bits_ / dsf_decim_;
+        pos_frames_ = 0;
+        backend_ = Backend::dff;
+        info_ = {out_rate, ch, 1, double(total_frames_) / double(out_rate), 6};
+        return true;
+    }
+
+    size_t read_dff(std::vector<Frame>& out, size_t max_frames) {
+        if (pos_frames_ >= total_frames_) return 0;
+        const size_t want = static_cast<size_t>(std::min<uint64_t>(max_frames, total_frames_ - pos_frames_));
+        out.reserve(want);
+        const size_t taps = dsf_taps_.size();
+        const size_t ch = dsf_channels_;
+
+        for (size_t f = 0; f < want; ++f) {
+            for (unsigned step = 0; step < dsf_decim_; ++step) {
+                if (dff_buf_pos_ + ch > dff_buf_len_) {
+                    if (dff_bytes_left_ < ch) return out.size();
+                    const size_t to_read = static_cast<size_t>(std::min<uint64_t>(dff_buf_.size(), dff_bytes_left_));
+                    const size_t aligned_req = to_read - (to_read % ch);
+                    if (aligned_req < ch) return out.size();
+                    const size_t got = stream_read(dff_buf_.data(), aligned_req);
+                    const size_t aligned_got = got - (got % ch);
+                    if (aligned_got < ch) return out.size();
+                    dff_bytes_left_ -= aligned_got;
+                    dff_buf_pos_ = 0;
+                    dff_buf_len_ = aligned_got;
+                }
+                const unsigned bit_idx = 7u - dff_bit_in_byte_; // DSDIFF is always MSB-first
+                const uint8_t bl = dff_buf_[dff_buf_pos_];
+                const uint8_t br = (ch >= 2) ? dff_buf_[dff_buf_pos_ + 1] : bl;
+                dsf_hist_l_[dsf_hist_pos_] = ((bl >> bit_idx) & 1u) ? 1.0 : -1.0;
+                dsf_hist_r_[dsf_hist_pos_] = ((br >> bit_idx) & 1u) ? 1.0 : -1.0;
+                dsf_hist_pos_ = (dsf_hist_pos_ + 1) % taps;
+                if (++dff_bit_in_byte_ >= 8u) {
+                    dff_bit_in_byte_ = 0u;
+                    dff_buf_pos_ += ch;
+                }
+            }
+            double acc_l = 0.0, acc_r = 0.0;
+            size_t idx = dsf_hist_pos_;
+            for (size_t k = 0; k < taps; ++k) {
+                const double t = dsf_taps_[k];
+                acc_l += dsf_hist_l_[idx] * t;
+                acc_r += dsf_hist_r_[idx] * t;
+                if (++idx == taps) idx = 0;
+            }
+            out.push_back({acc_l, acc_r});
+            ++pos_frames_;
+        }
+        return out.size();
     }
 
     size_t read_dsf(std::vector<Frame>& out, size_t max_frames) {

@@ -41,7 +41,7 @@ object SmbClientManager {
     private const val PREF_SERVERS_JSON = "smb_servers_json_v1"
 
     private val supportedAudioExts = setOf(
-        "wav", "wave", "flac", "dsf", "aif", "aiff", "aifc", "mp3", "m4a", "aac", "ogg", "opus"
+        "wav", "wave", "flac", "dsf", "dff", "aif", "aiff", "aifc", "mp3", "m4a", "aac", "ogg", "opus"
     )
     private val coverFilePriority = listOf(
         "cover.jpg", "cover.jpeg", "cover.png",
@@ -145,6 +145,7 @@ object SmbClientManager {
                     o.put("title", t.title)
                     o.put("artist", t.artist)
                     o.put("album", t.album)
+                    if (t.albumArtist.isNotBlank()) o.put("aa", t.albumArtist)
                     o.put("fileName", t.fileName)
                     o.put("ext", t.extension)
                     o.put("folder", t.folderName)
@@ -152,6 +153,9 @@ object SmbClientManager {
                     t.relativePath.forEach { rel.put(it) }
                     o.put("rel", rel)
                     o.put("tn", t.trackNumber)
+                    if (t.discNumber > 0) o.put("dn", t.discNumber)
+                    if (t.year.isNotBlank()) o.put("yr", t.year)
+                    if (t.genre.isNotBlank()) o.put("gn", t.genre)
                     o.put("dur", t.durationMs)
                     o.put("sr", t.sampleRate)
                     o.put("bps", t.bitsPerSample)
@@ -160,6 +164,10 @@ object SmbClientManager {
                     if (t.smbFileSize > 0L) o.put("sz", t.smbFileSize)
                     if (!t.smbCoverPath.isNullOrBlank()) o.put("cov", t.smbCoverPath)
                     if (!t.localCoverUri.isNullOrBlank()) o.put("lcov", t.localCoverUri)
+                    if (!t.cueSheetUri.isNullOrBlank()) o.put("cue", t.cueSheetUri)
+                    if (t.cueStartSec > 0.0) o.put("cs", t.cueStartSec)
+                    if (t.cueEndSec > 0.0) o.put("ce", t.cueEndSec)
+                    if (t.tagsLoaded) o.put("tl", true)
                     if (t.sourceId.isNotBlank()) o.put("src", t.sourceId)
                     w.write(o.toString())
                     w.newLine()
@@ -206,11 +214,15 @@ object SmbClientManager {
                         title = o.optString("title", fileName.substringBeforeLast('.')),
                         artist = o.optString("artist", ""),
                         album = o.optString("album", ""),
+                        albumArtist = o.optString("aa", ""),
                         fileName = fileName,
                         extension = o.optString("ext", fileName.substringAfterLast('.', "").lowercase()),
                         folderName = o.optString("folder", ""),
                         relativePath = rel,
                         trackNumber = o.optInt("tn", 0),
+                        discNumber = o.optInt("dn", 0),
+                        year = o.optString("yr", ""),
+                        genre = o.optString("gn", ""),
                         durationMs = o.optLong("dur", 0L),
                         sampleRate = o.optInt("sr", 0),
                         bitsPerSample = o.optInt("bps", 0),
@@ -219,6 +231,10 @@ object SmbClientManager {
                         smbFileSize = o.optLong("sz", 0L),
                         smbCoverPath = o.optString("cov", "").takeIf { it.isNotBlank() },
                         localCoverUri = o.optString("lcov", "").takeIf { it.isNotBlank() },
+                        cueSheetUri = o.optString("cue", "").takeIf { it.isNotBlank() },
+                        cueStartSec = o.optDouble("cs", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                        cueEndSec = o.optDouble("ce", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                        tagsLoaded = o.optBoolean("tl", false),
                         sourceId = o.optString("src", cacheId)
                     )
                 )
@@ -638,6 +654,7 @@ object SmbClientManager {
 
                 val subDirs = ArrayList<String>()
                 val audioFiles = ArrayList<Pair<String, Long>>() // fileName to size
+                val cueFiles = ArrayList<Pair<String, Long>>() // .cue fileName to size
                 var bestCoverName: String? = null
                 var bestCoverRank = Int.MAX_VALUE
 
@@ -652,6 +669,8 @@ object SmbClientManager {
                         val ext = lower.substringAfterLast('.', "")
                         if (ext in supportedAudioExts) {
                             audioFiles.add(name to e.endOfFile)
+                        } else if (ext == "cue" && e.endOfFile in 16L..(4L * 1024L * 1024L)) {
+                            cueFiles.add(name to e.endOfFile)
                         } else if (ext in setOf("jpg", "jpeg", "png", "webp", "bmp")) {
                             val exactRank = coverFilePriority.indexOf(lower)
                             val rank = when {
@@ -673,38 +692,118 @@ object SmbClientManager {
 
                 if (audioFiles.isNotEmpty()) {
                     audioFiles.sortBy { it.first.lowercase() }
-                    val idxList = if (dirTrackSample.size <= 1500) {
-                        dirTrackSample.getOrPut(node.smbDir) { ArrayList() }
-                    } else null
                     val curFolder = node.relSegs.lastOrNull() ?: config.shareName
                     val parentFolder = if (node.relSegs.size >= 2) node.relSegs[node.relSegs.size - 2] else ""
+                    val folderTracks = ArrayList<TrackItem>(audioFiles.size)
+                    val embeddedCueByFile = HashMap<String, String>()
+
                     for ((fileName, size) in audioFiles) {
                         val ext = fileName.substringAfterLast('.', "").lowercase()
                         val smbPath = if (node.smbDir.isEmpty()) fileName else "${node.smbDir}\\$fileName"
                         val (parsedNum, cleanTitle) = parseTrackNumberAndTitle(fileName)
-                        val initSr = if (ext in AudioHeaderProbe.DSD_EXTS) 88200 else 0
-                        val initBps = if (ext in AudioHeaderProbe.DSD_EXTS) 1 else 0
-                        idxList?.add(found.size)
-                        found.add(
+                        val tags = AudioTagReader.readFromSmbFile(activeShare, smbPath, ext, size)
+                        if (tags.embeddedCueSheet.isNotBlank()) {
+                            embeddedCueByFile[fileName.lowercase()] = tags.embeddedCueSheet
+                        }
+                        val initSr = when {
+                            tags.sampleRate > 0 -> tags.sampleRate
+                            ext in AudioHeaderProbe.DSD_EXTS -> 88200
+                            else -> 0
+                        }
+                        val initBps = when {
+                            tags.bitsPerSample > 0 -> tags.bitsPerSample
+                            ext in AudioHeaderProbe.DSD_EXTS -> 1
+                            else -> 0
+                        }
+                        val (inferredSmbAlbum, inferredSmbArtist) = AudioTagReader.inferAlbumAndArtistFromPath(
+                            relSegs = node.relSegs,
+                            fallbackRoot = rootLabel,
+                            knownAlbum = tags.album
+                        )
+                        val resolvedAlbum = tags.album.ifBlank { inferredSmbAlbum.ifBlank { curFolder.ifBlank { rootLabel } } }
+                        val resolvedArtist = tags.artist.ifBlank {
+                            tags.albumArtist.ifBlank { inferredSmbArtist.ifBlank { parentFolder } }
+                        }
+                        folderTracks.add(
                             TrackItem(
                                 uri = buildSmbTrackUri(config.id, smbPath),
-                                title = cleanTitle,
-                                artist = parentFolder,
-                                album = curFolder.ifBlank { rootLabel },
+                                title = tags.title.ifBlank { cleanTitle },
+                                artist = resolvedArtist,
+                                album = resolvedAlbum,
+                                albumArtist = tags.albumArtist,
                                 fileName = fileName,
                                 extension = ext,
                                 folderName = curFolder.ifBlank { rootLabel },
                                 relativePath = node.relSegs,
-                                trackNumber = parsedNum,
+                                trackNumber = if (tags.trackNumber > 0) tags.trackNumber else parsedNum,
+                                discNumber = tags.discNumber,
+                                year = tags.year,
+                                genre = tags.genre,
+                                durationMs = tags.durationMs,
                                 sampleRate = initSr,
                                 bitsPerSample = initBps,
                                 smbServerId = config.id,
                                 smbPath = smbPath,
                                 smbFileSize = size,
                                 smbCoverPath = coverRelPath,
+                                tagsLoaded = true,
                                 sourceId = config.id
                             )
                         )
+                    }
+
+                    // Expand external .cue sheets first, then embedded FLAC CUESHEET comments
+                    val claimedLower = HashSet<String>()
+                    val cueExpanded = ArrayList<TrackItem>()
+                    if (cueFiles.isNotEmpty()) {
+                        cueFiles.sortBy { it.first.lowercase() }
+                        for ((cueName, cueSize) in cueFiles) {
+                            val cueSmbPath = if (node.smbDir.isEmpty()) cueName else "${node.smbDir}\\$cueName"
+                            val cueBytes = readSmallSmbFileOnShare(activeShare, cueSmbPath, cueSize.toInt().coerceAtMost(4 * 1024 * 1024))
+                                ?: continue
+                            val res = CueSheetParser.parseBytes(
+                                bytes = cueBytes,
+                                cueFileName = cueName,
+                                cueSourceId = buildSmbTrackUri(config.id, cueSmbPath).toString(),
+                                folderAudioTracks = folderTracks
+                            )
+                            if (res.cueTracks.isNotEmpty()) {
+                                cueExpanded.addAll(res.cueTracks)
+                                claimedLower.addAll(res.claimedFileNamesLower)
+                            }
+                        }
+                    }
+
+                    val idxList = if (dirTrackSample.size <= 1500) {
+                        dirTrackSample.getOrPut(node.smbDir) { ArrayList() }
+                    } else null
+
+                    for (ct in cueExpanded) {
+                        idxList?.add(found.size)
+                        found.add(ct)
+                    }
+                    for (t in folderTracks) {
+                        val low = t.fileName.lowercase()
+                        if (low in claimedLower) continue
+                        val embCue = embeddedCueByFile[low]
+                        if (!embCue.isNullOrBlank()) {
+                            val res = CueSheetParser.parseText(
+                                cueText = embCue,
+                                cueFileName = t.fileName,
+                                cueSourceId = t.uri.toString(),
+                                folderAudioTracks = listOf(t),
+                                forcedBackingTrack = t
+                            )
+                            if (res.cueTracks.size >= 2) {
+                                for (ct in res.cueTracks) {
+                                    idxList?.add(found.size)
+                                    found.add(ct)
+                                }
+                                continue
+                            }
+                        }
+                        idxList?.add(found.size)
+                        found.add(t)
                     }
                     reportProgress()
                 }
@@ -734,6 +833,7 @@ object SmbClientManager {
                         if (System.currentTimeMillis() >= probeDeadlineMs || probeFailures >= 6) break@outer
                         if (ext !in AudioHeaderProbe.PROBABLE_HIRES_EXTS) continue
                         val rep = found[extIndices.first()]
+                        if (rep.sampleRate > 0 || rep.bitsPerSample > 0) continue
                         val path = rep.smbPath ?: continue
                         val (sr, bps) = probeSmbAudioHeaderFast(activeShare, path, ext)
                         if (sr > 0 || bps > 0) {
@@ -862,6 +962,84 @@ object SmbClientManager {
             try { client?.close() } catch (_: Throwable) {}
         }
         return result
+    }
+
+    /**
+     * Batch-reads embedded metadata tags over a single reused SMB connection for background backfill
+     * of existing cached SMB libraries (populates Artist / Album / AlbumArtist / Title / Hi-Res automatically).
+     */
+    fun probeSmbMetadataBatch(
+        config: SmbServerConfig,
+        requests: List<Triple<String, String, Long>>, // (smbPath, extLower, knownSize)
+        budgetMs: Long = 25000L,
+        onBatchChunk: ((Map<String, AudioMetadataTags>) -> Unit)? = null
+    ): Map<String, AudioMetadataTags> {
+        if (requests.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, AudioMetadataTags>(requests.size)
+        val chunk = LinkedHashMap<String, AudioMetadataTags>(64)
+        val deadline = System.currentTimeMillis() + budgetMs
+        var conn: Connection? = null
+        var session: Session? = null
+        var share: DiskShare? = null
+        try {
+            conn = connectLan(config)
+            session = authenticate(conn, config)
+            share = session.connectShare(config.shareName) as? DiskShare ?: return emptyMap()
+            var failures = 0
+            for ((path, ext, sz) in requests) {
+                if (System.currentTimeMillis() >= deadline || failures >= 12) break
+                val tags = AudioTagReader.readFromSmbFile(share, path, ext, sz)
+                if (tags.hasAnyTag || tags.sampleRate > 0 || tags.bitsPerSample > 0 || tags.durationMs > 0L) {
+                    result[path] = tags
+                    chunk[path] = tags
+                    failures = 0
+                    if (onBatchChunk != null && chunk.size >= 40) {
+                        onBatchChunk(HashMap(chunk))
+                        chunk.clear()
+                    }
+                } else {
+                    // Still mark empty result so tracks without embedded tags don't keep re-probing forever
+                    result[path] = tags
+                    chunk[path] = tags
+                }
+            }
+            if (onBatchChunk != null && chunk.isNotEmpty()) {
+                onBatchChunk(HashMap(chunk))
+                chunk.clear()
+            }
+        } catch (_: Throwable) {
+        } finally {
+            try { share?.close() } catch (_: Throwable) {}
+            try { session?.close() } catch (_: Throwable) {}
+            try { conn?.close() } catch (_: Throwable) {}
+        }
+        return result
+    }
+
+    private fun readSmallSmbFileOnShare(share: DiskShare, smbPath: String, maxBytes: Int): ByteArray? {
+        return try {
+            share.openFile(
+                smbPath,
+                EnumSet.of(AccessMask.GENERIC_READ),
+                null,
+                EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ, SMB2ShareAccess.FILE_SHARE_WRITE, SMB2ShareAccess.FILE_SHARE_DELETE),
+                SMB2CreateDisposition.FILE_OPEN,
+                null
+            ).use { f ->
+                val sz = f.fileInformation.standardInformation.endOfFile
+                if (sz <= 0L || sz > maxBytes) return null
+                val out = ByteArray(sz.toInt())
+                var total = 0
+                while (total < out.size) {
+                    val n = f.read(out, total.toLong(), total, out.size - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                if (total > 0) out.copyOf(total) else null
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     // ---- Efficient SMB Artwork Extraction + Local Disk Thumbnail Cache ----
@@ -1034,6 +1212,12 @@ object SmbClientManager {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    fun readSmallTextFile(config: SmbServerConfig, smbPath: String, maxBytes: Int = 262144): ByteArray? {
+        val normPath = smbPath.replace('/', '\\').trimStart('\\')
+        if (normPath.isBlank()) return null
+        return readSmallSmbFile(config, normPath, maxBytes)
     }
 
     private fun extractId3ApicFromSmb(config: SmbServerConfig, smbPath: String, isDsf: Boolean): ByteArray? {

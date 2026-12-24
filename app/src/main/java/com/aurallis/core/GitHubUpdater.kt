@@ -68,7 +68,7 @@ object GitHubUpdater {
             }
             pi.versionName ?: "1.2.0"
         } catch (_: Throwable) {
-            "1.2.0"
+            "1.3.0"
         }
     }
 

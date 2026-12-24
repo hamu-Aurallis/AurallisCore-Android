@@ -1,12 +1,15 @@
 package com.aurallis.core
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
@@ -22,7 +25,9 @@ import java.util.concurrent.Executors
 class PlaybackService : Service() {
     companion object {
         const val CHANNEL_ID = "aurallis_playback"
+        const val LOCKSCREEN_CHANNEL_ID = "aurallis_lockscreen"
         const val NOTIF_ID = 1001
+        const val LOCKSCREEN_NOTIF_ID = 1002
         const val ACTION_UPDATE = "com.aurallis.core.ACTION_UPDATE"
         const val ACTION_PLAY_PAUSE = "com.aurallis.core.ACTION_PLAY_PAUSE"
         const val ACTION_NEXT = "com.aurallis.core.ACTION_NEXT"
@@ -38,6 +43,22 @@ class PlaybackService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var lastArtUri: String? = null
     @Volatile private var lastArtBitmap: Bitmap? = null
+    private var screenReceiverRegistered = false
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> maybeShowLockScreen(fromScreenOff = true)
+                Intent.ACTION_SCREEN_ON -> {
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                    if (km == null || km.isKeyguardLocked) {
+                        maybeShowLockScreen(fromScreenOff = false)
+                    }
+                }
+                Intent.ACTION_USER_PRESENT -> dismissLockScreen()
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -72,6 +93,19 @@ class PlaybackService : Service() {
             })
             isActive = true
         }
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenReceiver, screenFilter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenReceiver, screenFilter)
+            }
+            screenReceiverRegistered = true
+        } catch (_: Throwable) {}
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -90,6 +124,7 @@ class PlaybackService : Service() {
             ACTION_NEXT -> AudioPlaybackEngine.nextTrack()
             ACTION_PREV -> AudioPlaybackEngine.prevTrack()
             ACTION_STOP -> {
+                dismissLockScreen()
                 AudioPlaybackEngine.stop()
                 mediaSession?.isActive = false
                 if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -113,6 +148,7 @@ class PlaybackService : Service() {
                 startForeground(NOTIF_ID, buildNotification(st, activeTrack, artBmp))
             } catch (_: Throwable) {}
         } else {
+            dismissLockScreen()
             mediaSession?.isActive = false
             if (wakeLock?.isHeld == true) wakeLock?.release()
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -282,10 +318,84 @@ class PlaybackService : Service() {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             nm.createNotificationChannel(ch)
+
+            val lockCh = NotificationChannel(
+                LOCKSCREEN_CHANNEL_ID,
+                "ロック画面ジャケット表示",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "再生中のロック画面全画面ジャケット表示"
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(lockCh)
         }
     }
 
+    private fun maybeShowLockScreen(fromScreenOff: Boolean) {
+        if (!AudioPlaybackEngine.settings.value.lockScreenArtEnabled) return
+        val st = AudioPlaybackEngine.uiState.value
+        if (!st.isPlaying || st.isPaused) return
+        if (LockScreenActivity.isActive) return
+        // When MainActivity was foreground, it handles the full-screen lock overlay natively via setShowWhenLocked(true)
+        if (AudioPlaybackEngine.mainActivityLockScreenArmed) return
+        if (!fromScreenOff) return
+
+        val lockIntent = Intent(this, LockScreenActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            )
+        }
+
+        // Official Android 14+ background lock-screen delivery via USE_FULL_SCREEN_INTENT (never spams ungranted banners)
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            val canFsi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                nm.canUseFullScreenIntent()
+            } else true
+            if (canFsi) {
+                val pi = PendingIntent.getActivity(
+                    this, 2002, lockIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+                val track = resolveActiveTrackForNotification(st)
+                val n = NotificationCompat.Builder(this, LOCKSCREEN_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_media_play)
+                    .setContentTitle(track?.title ?: "Aurallis Core")
+                    .setContentText(track?.artist?.ifBlank { track.album } ?: "再生中")
+                    .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setSilent(true)
+                    .setAutoCancel(true)
+                    .setFullScreenIntent(pi, true)
+                    .build()
+                nm.notify(LOCKSCREEN_NOTIF_ID, n)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun dismissLockScreen() {
+        try {
+            getSystemService(NotificationManager::class.java)?.cancel(LOCKSCREEN_NOTIF_ID)
+        } catch (_: Throwable) {}
+        try {
+            sendBroadcast(Intent(LockScreenActivity.ACTION_DISMISS).setPackage(packageName))
+        } catch (_: Throwable) {}
+    }
+
     override fun onDestroy() {
+        dismissLockScreen()
+        if (screenReceiverRegistered) {
+            try { unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
+            screenReceiverRegistered = false
+        }
         try {
             mediaSession?.isActive = false
             mediaSession?.release()

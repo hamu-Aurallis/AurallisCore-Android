@@ -71,7 +71,17 @@ object TrackLoudnessAnalyzer {
         getCached(context, key)?.let { return it }
 
         val ext = track.extension.lowercase()
-        val nativeExts = setOf("flac", "wav", "wave", "aif", "aiff", "aifc", "dsf")
+        val nativeExts = setOf("flac", "wav", "wave", "aif", "aiff", "aifc", "dsf", "dff")
+
+        // 0. CUE virtual tracks share a monolithic album file — sample strictly inside [cueStartSec, cueEndSec]!
+        if (track.isCueTrack) {
+            val decoded = analyzeViaDecoder(context, track)
+            if (decoded != null) {
+                putCached(context, key, decoded)
+                return decoded
+            }
+            return null
+        }
 
         // 1. Fast header tag probe (ReplayGain / R128) for local files (< 3 ms!)
         if (!track.isSmb) {
@@ -141,8 +151,14 @@ object TrackLoudnessAnalyzer {
             val info = dec.openTrack(track)
             val fs = info.sampleRate
             if (fs < 8000) return null
-            val dur = info.durationSec
-            val starts = if (dur <= 15.0) listOf(0.0) else listOf(dur * 0.20, dur * 0.48, dur * 0.72)
+            val cueStart = if (track.isCueTrack) track.cueStartSec.coerceAtLeast(0.0) else 0.0
+            val cueEnd = if (track.isCueTrack && track.cueEndSec > cueStart + 0.5) track.cueEndSec else info.durationSec
+            val sliceDur = (cueEnd - cueStart).coerceAtLeast(0.0)
+            val starts = if (sliceDur <= 15.0) {
+                listOf(cueStart)
+            } else {
+                listOf(cueStart + sliceDur * 0.20, cueStart + sliceDur * 0.48, cueStart + sliceDur * 0.72)
+            }
             val deadline = System.currentTimeMillis() + 350L
             val buf = FloatArray(4096 * 2)
             val blockPowers = ArrayList<Double>(24)

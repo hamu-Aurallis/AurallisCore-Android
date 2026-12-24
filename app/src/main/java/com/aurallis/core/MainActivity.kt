@@ -1,13 +1,18 @@
 package com.aurallis.core
 
 import android.Manifest
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Process
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -27,6 +32,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -46,6 +53,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +69,57 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
+    private val keyguardLockedState = mutableStateOf(false)
+    private val lockOverlayDismissedState = mutableStateOf(false)
+    private var lockReceiverRegistered = false
+
+    private val lockStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    lockOverlayDismissedState.value = false
+                    keyguardLockedState.value = true
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                    keyguardLockedState.value = km?.isKeyguardLocked == true
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    keyguardLockedState.value = false
+                    lockOverlayDismissedState.value = false
+                }
+            }
+        }
+    }
+
+    private fun applyShowWhenLocked(enable: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(enable)
+        } else {
+            @Suppress("DEPRECATION")
+            if (enable) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+            }
+        }
+    }
+
+    private fun requestUnlockFromMainLockOverlay() {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km != null && km.isKeyguardLocked) {
+            km.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+                override fun onDismissSucceeded() {
+                    keyguardLockedState.value = false
+                    lockOverlayDismissedState.value = false
+                }
+            })
+        } else {
+            keyguardLockedState.value = false
+            lockOverlayDismissedState.value = false
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (restartOnceIfAppUpdated()) {
@@ -72,18 +131,56 @@ class MainActivity : ComponentActivity() {
         )
         AudioPlaybackEngine.init(this)
 
+        val lockFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(lockStateReceiver, lockFilter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(lockStateReceiver, lockFilter)
+            }
+            lockReceiverRegistered = true
+        } catch (_: Throwable) {}
+
         setContent {
             val appSettings by AudioPlaybackEngine.settings.collectAsState()
-            LaunchedEffect(appSettings.lightMode) {
-                val barStyle = if (appSettings.lightMode) {
+            val uiState by AudioPlaybackEngine.uiState.collectAsState()
+            val isLocked by keyguardLockedState
+            val dismissed by lockOverlayDismissedState
+
+            val showLockOverlay = isLocked && !dismissed && appSettings.lockScreenArtEnabled && uiState.isPlaying
+            val armShowWhenLocked = !dismissed && appSettings.lockScreenArtEnabled && uiState.isPlaying && !uiState.isPaused
+
+            LaunchedEffect(armShowWhenLocked) {
+                applyShowWhenLocked(armShowWhenLocked)
+                AudioPlaybackEngine.mainActivityLockScreenArmed = armShowWhenLocked
+            }
+
+            LaunchedEffect(appSettings.lightMode, showLockOverlay) {
+                val barStyle = if (appSettings.lightMode && !showLockOverlay) {
                     SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
                 } else {
                     SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                 }
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
-            AurallisTheme(lightMode = appSettings.lightMode) {
-                AurallisRootApp()
+
+            AurallisTheme(lightMode = if (showLockOverlay) false else appSettings.lightMode) {
+                if (showLockOverlay) {
+                    LockScreenPlayerContent(
+                        onDismiss = {
+                            lockOverlayDismissedState.value = true
+                            applyShowWhenLocked(false)
+                            AudioPlaybackEngine.mainActivityLockScreenArmed = false
+                        },
+                        onOpenApp = { requestUnlockFromMainLockOverlay() }
+                    )
+                } else {
+                    AurallisRootApp()
+                }
             }
         }
     }
@@ -149,13 +246,39 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val lockedNow = km?.isKeyguardLocked == true
+        keyguardLockedState.value = lockedNow
+        if (!lockedNow) {
+            lockOverlayDismissedState.value = false
+        }
+        val st = AudioPlaybackEngine.uiState.value
+        val armed = !lockOverlayDismissedState.value &&
+            AudioPlaybackEngine.settings.value.lockScreenArtEnabled &&
+            st.isPlaying && !st.isPaused
+        applyShowWhenLocked(armed)
+        AudioPlaybackEngine.mainActivityLockScreenArmed = armed
         AudioPlaybackEngine.setAppInForeground(true)
         AudioPlaybackEngine.refreshUsbState()
     }
 
     override fun onStop() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        // Only clear MainActivity lock-screen arming if the user switched away while screen is ON
+        if (pm == null || pm.isInteractive) {
+            AudioPlaybackEngine.mainActivityLockScreenArmed = false
+        }
         AudioPlaybackEngine.setAppInForeground(false)
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        AudioPlaybackEngine.mainActivityLockScreenArmed = false
+        if (lockReceiverRegistered) {
+            try { unregisterReceiver(lockStateReceiver) } catch (_: Throwable) {}
+            lockReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 }
 
@@ -171,17 +294,18 @@ private fun AurallisRootApp() {
     val updateState by GitHubUpdater.state.collectAsState()
     var dismissedUpdateTag by remember { mutableStateOf<String?>(null) }
 
-    var selectedTab by remember { mutableIntStateOf(2) } // 0=PEQ/DSP, 1=HOME, 2=PLAYER (right-thumb friendly!)
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=HOME, 1=CORE, 2=PLAYER (right-thumb friendly!)
     var showNowPlaying by remember { mutableStateOf(false) }
     var showSmbDialog by remember { mutableStateOf(false) }
     var activeSettingsPage by remember { mutableStateOf<SettingsPage?>(null) }
 
-    // Hoisted across tab switches so PLAYER view/scroll/folder, HOME, and PEQ scroll NEVER reset!
+    // Hoisted across tab switches so HOME, CORE, PEQ, DSP, and PLAYER scroll/views NEVER reset!
     val playerLibraryState = rememberPlayerLibraryState()
-    val homeScrollState = rememberScrollState()
+    val homeHubScrollState = rememberScrollState()
+    val coreScrollState = rememberScrollState()
     val peqScrollState = rememberScrollState()
-    var peqJumpTarget by remember { mutableIntStateOf(0) } // 0=PEQ top, 1=DSP section
-    var peqJumpNonce by remember { mutableIntStateOf(0) }
+    val dspScrollState = rememberScrollState()
+    var coreQualityView by remember { mutableStateOf(HomeQualityView.MENU) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -215,8 +339,15 @@ private fun AurallisRootApp() {
     ) { uri: Uri? ->
         if (uri != null) {
             try {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Throwable) {}
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: Throwable) {
+                try {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Throwable) {}
+            }
             AudioPlaybackEngine.addSingleUri(context, uri)
         }
     }
@@ -226,8 +357,15 @@ private fun AurallisRootApp() {
     ) { uri: Uri? ->
         if (uri != null) {
             try {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Throwable) {}
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: Throwable) {
+                try {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Throwable) {}
+            }
             AudioPlaybackEngine.loadFolderTree(context, uri, persist = true)
         }
     }
@@ -268,6 +406,7 @@ private fun AurallisRootApp() {
                         playerLibraryState.selectedArtist = null
                         playerLibraryState.selectedPlaylistId = null
                         playerLibraryState.playlistEditing = false
+                        playerLibraryState.returnToHomeOnBack = false
                         selectedTab = 2
                     },
                     onOpenSettings = { page -> activeSettingsPage = page },
@@ -306,32 +445,36 @@ private fun AurallisRootApp() {
                             tonalElevation = 0.dp,
                             windowInsets = WindowInsets(0, 0, 0, 0)
                         ) {
-                            // Swapped for effortless one-handed right-thumb reach to PLAYER!
-                            val tabs = listOf("PEQ / DSP", "HOME", "PLAYER")
+                            // 3-tab structure: HOME (Discovery & History) | CORE (Audio Engine, PEQ, DSP) | PLAYER (Library)
+                            val tabs = listOf("HOME", "CORE", "PLAYER")
                             tabs.forEachIndexed { idx, label ->
                                 val sel = selectedTab == idx
                                 NavigationBarItem(
                                     selected = sel,
                                     onClick = {
-                                        if (idx == 2 && selectedTab == 2) {
+                                        if (idx == 0 && selectedTab == 0) {
+                                            scope.launch { homeHubScrollState.animateScrollTo(0) }
+                                        } else if (idx == 1 && selectedTab == 1) {
+                                            coreQualityView = HomeQualityView.MENU
+                                        } else if (idx == 2 && selectedTab == 2) {
                                             // Tapping PLAYER while inside Album / Artist / Playlist detail returns to list (keeping scroll position!)
                                             playerLibraryState.selectedAlbum = null
                                             playerLibraryState.selectedArtist = null
                                             playerLibraryState.selectedPlaylistId = null
                                             playerLibraryState.playlistEditing = false
+                                            playerLibraryState.returnToHomeOnBack = false
+                                        } else if (idx == 2) {
+                                            playerLibraryState.returnToHomeOnBack = false
                                         }
                                         selectedTab = idx
                                     },
                                     icon = {
-                                        Text(
-                                            text = when (idx) {
-                                                0 -> "≋"
-                                                1 -> "◈"
-                                                else -> "♪"
-                                            },
-                                            fontSize = 18.sp,
-                                            color = if (sel) AurallisColors.GoldBright else AurallisColors.TextMuted
-                                        )
+                                        val iconColor = if (sel) AurallisColors.GoldBright else AurallisColors.TextMuted
+                                        when (idx) {
+                                            0 -> HomeNavIcon(color = iconColor, modifier = Modifier.size(19.dp))
+                                            1 -> Text(text = "◈", fontSize = 18.sp, color = iconColor)
+                                            else -> Text(text = "♪", fontSize = 18.sp, color = iconColor)
+                                        }
                                     },
                                     label = {
                                         Text(
@@ -356,27 +499,44 @@ private fun AurallisRootApp() {
                         .padding(padding)
                 ) {
                     when (selectedTab) {
-                        0 -> PeqDspControlTab(
+                        0 -> HomeHubScreen(
                             uiState = uiState,
-                            settings = settings,
-                            scrollState = peqScrollState,
-                            jumpSection = peqJumpTarget,
-                            jumpNonce = peqJumpNonce,
+                            scrollState = homeHubScrollState,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onOpenSettings = { activeSettingsPage = it }
+                            onOpenSettings = { activeSettingsPage = it },
+                            onOpenAlbumInPlayer = { alb ->
+                                playerLibraryState.activeView = LibraryView.ALBUMS
+                                playerLibraryState.selectedAlbum = alb
+                                playerLibraryState.selectedArtist = null
+                                playerLibraryState.selectedPlaylistId = null
+                                playerLibraryState.playlistEditing = false
+                                playerLibraryState.returnToHomeOnBack = true
+                                selectedTab = 2
+                            },
+                            onOpenPlaylistInPlayer = { plId ->
+                                playerLibraryState.activeView = LibraryView.PLAYLISTS
+                                playerLibraryState.selectedAlbum = null
+                                playerLibraryState.selectedArtist = null
+                                playerLibraryState.selectedPlaylistId = plId
+                                playerLibraryState.playlistEditing = false
+                                playerLibraryState.returnToHomeOnBack = true
+                                selectedTab = 2
+                            },
+                            onScanLibrary = { requestLibraryScan() },
+                            onPickFolder = { openFolderLauncher.launch(null) },
+                            onOpenSmb = { showSmbDialog = true }
                         )
                         1 -> HomeControlTab(
                             uiState = uiState,
                             settings = settings,
                             telemetry = telemetry,
-                            scrollState = homeScrollState,
+                            qualityView = coreQualityView,
+                            onChangeQualityView = { coreQualityView = it },
+                            scrollState = coreScrollState,
+                            peqScrollState = peqScrollState,
+                            dspScrollState = dspScrollState,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onOpenSettings = { activeSettingsPage = it },
-                            onJumpToPeqDsp = { section ->
-                                peqJumpTarget = section
-                                peqJumpNonce++
-                                selectedTab = 0
-                            }
+                            onOpenSettings = { activeSettingsPage = it }
                         )
                         else -> PlayerLibraryScreen(
                             uiState = uiState,
@@ -384,6 +544,7 @@ private fun AurallisRootApp() {
                             libraryState = playerLibraryState,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onOpenSettings = { activeSettingsPage = it },
+                            onReturnToHome = { selectedTab = 0 },
                             onScanLibrary = { requestLibraryScan() },
                             onPickFolder = { openFolderLauncher.launch(null) },
                             onOpenSmb = { showSmbDialog = true }
@@ -453,7 +614,14 @@ private fun AurallisRootApp() {
                 settings = settings,
                 telemetry = telemetry,
                 onDismiss = { showNowPlaying = false },
-                onJumpToTab = { tab -> selectedTab = tab }
+                onJumpToTab = { target ->
+                    selectedTab = 1
+                    coreQualityView = when (target) {
+                        0 -> HomeQualityView.PEQ
+                        1 -> HomeQualityView.ORGANIC
+                        else -> HomeQualityView.MENU
+                    }
+                }
             )
         }
 
@@ -636,23 +804,77 @@ private fun AurallisRootApp() {
 // TAB 2: HOME (Non-Scrolling 3-Panel Console: Output / Volume / Sound Quality)
 // =========================================================================
 
-private enum class HomeQualityView { MENU, ORGANIC, CONVERSION }
+private enum class HomeQualityView { MENU, ORGANIC, CONVERSION, PEQ, DSP }
 
 @Composable
 private fun HomeControlTab(
     uiState: PlaybackUiState,
     settings: DspSettings,
     telemetry: SpectrumTelemetry,
+    qualityView: HomeQualityView,
+    onChangeQualityView: (HomeQualityView) -> Unit,
     scrollState: ScrollState,
+    peqScrollState: ScrollState,
+    dspScrollState: ScrollState,
     onOpenDrawer: () -> Unit,
-    onOpenSettings: (SettingsPage) -> Unit,
-    onJumpToPeqDsp: (Int) -> Unit
+    onOpenSettings: (SettingsPage) -> Unit
 ) {
     val context = LocalContext.current
-    var qualityView by remember { mutableStateOf(HomeQualityView.MENU) }
 
     BackHandler(enabled = qualityView != HomeQualityView.MENU) {
-        qualityView = HomeQualityView.MENU
+        onChangeQualityView(HomeQualityView.MENU)
+    }
+
+    if (qualityView == HomeQualityView.PEQ || qualityView == HomeQualityView.DSP) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(AurallisColors.BgHeader)
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (qualityView == HomeQualityView.PEQ) "PEQ" else "DSP",
+                    color = AurallisColors.TextPrimary,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.4.sp
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AurallisColors.BgControl)
+                        .border(0.75.dp, AurallisColors.BorderControl, RoundedCornerShape(8.dp))
+                        .clickable { onChangeQualityView(HomeQualityView.MENU) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "← 戻る",
+                        color = AurallisColors.GoldBright,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            HorizontalDivider(color = AurallisColors.BorderSubtle)
+            if (qualityView == HomeQualityView.PEQ) {
+                HomeFullScreenPeqContent(
+                    settings = settings,
+                    scrollState = peqScrollState
+                )
+            } else {
+                HomeFullScreenDspContent(
+                    uiState = uiState,
+                    settings = settings,
+                    scrollState = dspScrollState
+                )
+            }
+        }
+        return
     }
 
     val usbReady = uiState.usbDacName != null && uiState.usbPermissionGranted
@@ -694,11 +916,11 @@ private fun HomeControlTab(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
-                    text = "ホーム",
+                    text = "Aurallis Core",
                     color = AurallisColors.TextPrimary,
                     fontSize = 16.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.4.sp
+                    letterSpacing = 0.6.sp
                 )
             }
             Box(
@@ -1037,21 +1259,22 @@ private fun HomeControlTab(
                     modifier = if (enableScroll) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
                 ) { view ->
                     when (view) {
-                        HomeQualityView.MENU -> {
+                        HomeQualityView.MENU, HomeQualityView.PEQ, HomeQualityView.DSP -> {
                             HomeSoundQualityMenu(
                                 settings = settings,
                                 scrollMode = enableScroll,
-                                onOpenOrganic = { qualityView = HomeQualityView.ORGANIC },
-                                onOpenConversion = { qualityView = HomeQualityView.CONVERSION },
-                                onJumpPeq = { onJumpToPeqDsp(0) },
-                                onJumpDsp = { onJumpToPeqDsp(1) }
+                                onOpenOrganic = { onChangeQualityView(HomeQualityView.ORGANIC) },
+                                onOpenConversion = { onChangeQualityView(HomeQualityView.CONVERSION) },
+                                onJumpPeq = { onChangeQualityView(HomeQualityView.PEQ) },
+                                onJumpDsp = { onChangeQualityView(HomeQualityView.DSP) }
                             )
                         }
                         HomeQualityView.ORGANIC -> {
                             Column(modifier = if (enableScroll) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
                                 HomeSubPanelHeader(
                                     title = "Organic Engine",
-                                    onBack = { qualityView = HomeQualityView.MENU }
+                                    infoDescription = "真空管・純A級アンプによる有機的な低次倍音の付加を再現する機能です。単純な倍音付加ではなく時間軸的な特性も再現しています。3つの既定トポロジー設定が選べます。シークバーで細かい微調整も可能です。\n\n「質感」をONにすると、出力トランスや出力インピーダンスに由来するわずかな帯域ニュアンスも併せて再現します。OFF（フラット）にすると周波数特性は完全にフラットなまま倍音・時間軸特性のみを付加します。",
+                                    onBack = { onChangeQualityView(HomeQualityView.MENU) }
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Box(
@@ -1074,7 +1297,8 @@ private fun HomeControlTab(
                             Column(modifier = if (enableScroll) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
                                 HomeSubPanelHeader(
                                     title = "変換設定",
-                                    onBack = { qualityView = HomeQualityView.MENU }
+                                    infoDescription = "音源を高倍率の PCM へアップサンプリングしたり、1-bit DSD へリアルタイム変換して出力する設定です。使用する DAC や好みの音質に合わせて出力モード・フィルター・シェーパー／モジュレーターを選べます。",
+                                    onBack = { onChangeQualityView(HomeQualityView.MENU) }
                                 )
                                 Spacer(modifier = Modifier.height(5.dp))
                                 Column(
@@ -1090,7 +1314,8 @@ private fun HomeControlTab(
                                         selectedText = settings.outputMode.label,
                                         options = OutputMode.entries.map { it to it.label },
                                         onSelect = { mode -> AudioPlaybackEngine.updatePipelineSettings { it.copy(outputMode = mode) } },
-                                        compact = true
+                                        compact = true,
+                                        infoDescription = "PCM（標準的な多ビット出力）か、USB DAC 向けの DSD（DoP / Native DSD）出力を選びます。本体スピーカーや一般的な環境では PCM を推奨します。"
                                     )
                                     if (settings.outputMode != OutputMode.PCM) {
                                         GoldDropdown(
@@ -1098,7 +1323,8 @@ private fun HomeControlTab(
                                             selectedText = settings.dsdBaseFamily.label,
                                             options = DsdBaseFamily.entries.map { it to it.label },
                                             onSelect = { fam -> AudioPlaybackEngine.updatePipelineSettings { it.copy(dsdBaseFamily = fam) } },
-                                            compact = true
+                                            compact = true,
+                                            infoDescription = "DSD 出力時の基準クロック系統（44.1 kHz 系 / 48 kHz 系）を選びます。多くの USB DAC は「44.1 kHz 系固定」が最も互換性が高く低ノイズで安定します。"
                                         )
                                         Box(
                                             modifier = Modifier
@@ -1123,7 +1349,8 @@ private fun HomeControlTab(
                                             selectedText = settings.targetRateMode.label,
                                             options = TargetRateMode.entries.map { it to it.label },
                                             onSelect = { rate -> AudioPlaybackEngine.updatePipelineSettings { it.copy(targetRateMode = rate) } },
-                                            compact = true
+                                            compact = true,
+                                            infoDescription = "PCM 出力時のアップサンプリング倍率を選びます。4x（176.4 / 192 kHz）以上にすると Organic Engine や高次シェーパーの性能を十分に活かせます。"
                                         )
                                     }
                                     GoldDropdown(
@@ -1131,7 +1358,8 @@ private fun HomeControlTab(
                                         selectedText = settings.filterName,
                                         options = PresetCatalog.filters,
                                         onSelect = { name -> AudioPlaybackEngine.updatePipelineSettings { it.copy(filterName = name) } },
-                                        compact = true
+                                        compact = true,
+                                        infoDescription = "サンプリング周波数を引き上げる際に使うデジタルフィルターの特性を選びます。音の立ち上がり（トランジェント）や余韻・空間の広がり方に影響します。"
                                     )
                                     if (settings.outputMode == OutputMode.PCM) {
                                         GoldDropdown(
@@ -1139,7 +1367,8 @@ private fun HomeControlTab(
                                             selectedText = PresetCatalog.pcmShapers.firstOrNull { it.first == settings.pcmShaperName }?.second ?: settings.pcmShaperName,
                                             options = PresetCatalog.pcmShapers,
                                             onSelect = { name -> AudioPlaybackEngine.updatePipelineSettings { it.copy(pcmShaperName = name) } },
-                                            compact = true
+                                            compact = true,
+                                            infoDescription = "64-bit 演算結果を出力ビット深度へ丸める際、量子化ノイズを人間の聴こえにくい超高域へ逃がす処理です。高レート出力と組み合わせると可聴帯域の静粛性が高まります。"
                                         )
                                         val shaperMinMult = when (settings.pcmShaperName) {
                                             "shaper-15" -> 8
@@ -1160,7 +1389,8 @@ private fun HomeControlTab(
                                             selectedText = PresetCatalog.modulators.firstOrNull { it.first == settings.modulatorName }?.second ?: settings.modulatorName,
                                             options = PresetCatalog.modulators,
                                             onSelect = { name -> AudioPlaybackEngine.updatePipelineSettings { it.copy(modulatorName = name) } },
-                                            compact = true
+                                            compact = true,
+                                            infoDescription = "64-bit PCM 信号を 1-bit DSD 信号へ変換するデルタシグマ変調器（SDM）の方式を選びます。次数や設計により高域ノイズ耐性と音色の滑らかさが変わります。"
                                         )
                                     }
                                 }
@@ -1296,6 +1526,7 @@ private fun MiniChannelBar(
 @Composable
 private fun HomeSubPanelHeader(
     title: String,
+    infoDescription: String? = null,
     onBack: () -> Unit
 ) {
     Row(
@@ -1303,12 +1534,17 @@ private fun HomeSubPanelHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = title,
-            color = AurallisColors.TextPrimary,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = title,
+                color = AurallisColors.TextPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (!infoDescription.isNullOrBlank()) {
+                InfoPopupButton(title = title, description = infoDescription)
+            }
+        }
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
@@ -1451,7 +1687,7 @@ private fun HomeSoundQualityMenu(
             )
         }
 
-        // Row 2: PEQ & DSP (jump directly to PEQ / DSP tab sections)
+        // Row 2: PEQ & DSP (expand full-screen inside HOME)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1463,7 +1699,7 @@ private fun HomeSoundQualityMenu(
                 subtitle = peqStatus,
                 active = pre.peqEnabled,
                 accentColor = AurallisColors.GoldBright,
-                isExternalJump = true,
+                isExternalJump = false,
                 onClick = onJumpPeq,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 logo = {
@@ -1479,7 +1715,7 @@ private fun HomeSoundQualityMenu(
                 subtitle = dspStatus,
                 active = dspActive,
                 accentColor = AurallisColors.IceBlue,
-                isExternalJump = true,
+                isExternalJump = false,
                 onClick = onJumpDsp,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 logo = {
@@ -1794,107 +2030,87 @@ private fun DspLogoVisual(
 // =========================================================================
 
 @Composable
-private fun PeqDspControlTab(
-    uiState: PlaybackUiState,
+private fun HomeFullScreenPeqContent(
     settings: DspSettings,
-    scrollState: ScrollState,
-    jumpSection: Int,
-    jumpNonce: Int,
-    onOpenDrawer: () -> Unit,
-    onOpenSettings: (SettingsPage) -> Unit
+    scrollState: ScrollState
 ) {
     val pre = settings.preDsp
     var selectedBand by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(jumpNonce) {
-        if (jumpNonce > 0) {
-            val target = if (jumpSection == 1) scrollState.maxValue else 0
-            scrollState.animateScrollTo(target)
-        }
-    }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val pinGraphTop = maxHeight >= 460.dp
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(AurallisColors.BgHeader)
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (pinGraphTop) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(AurallisColors.BgControl)
-                        .border(1.dp, AurallisColors.BorderSubtle, RoundedCornerShape(10.dp))
-                        .clickable { onOpenDrawer() },
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .background(Color.Transparent)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    Text("≡", color = AurallisColors.GoldBright, fontSize = 20.sp)
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Text("PEQ / DSP", color = AurallisColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp)
-            }
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(AurallisColors.BgControl)
-                    .border(1.dp, AurallisColors.BorderSubtle, RoundedCornerShape(10.dp))
-                    .clickable { onOpenSettings(SettingsPage.ROOT) },
-                contentAlignment = Alignment.Center
-            ) {
-                SettingsGearIcon(color = AurallisColors.TextSecondary, modifier = Modifier.size(19.dp))
-            }
-        }
-        HorizontalDivider(color = AurallisColors.BorderSubtle)
-
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val pinGraphTop = maxHeight >= 460.dp
-
-            Column(modifier = Modifier.fillMaxSize()) {
-                if (pinGraphTop) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color.Transparent)
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        PeqResponseGraph(
-                            pre = pre,
-                            selectedBand = selectedBand,
-                            onSelectBand = { selectedBand = it }
-                        )
-                    }
-                    HorizontalDivider(color = AurallisColors.BorderSubtle, thickness = 0.5.dp)
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scrollState)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    if (!pinGraphTop) {
-                        PeqResponseGraph(
-                            pre = pre,
-                            selectedBand = selectedBand,
-                            onSelectBand = { selectedBand = it }
-                        )
-                    }
-
-                    PeqBandsControlCard(
+                    PeqResponseGraph(
                         pre = pre,
                         selectedBand = selectedBand,
-                        onSelectBand = { selectedBand = it },
-                        onUpdatePreDsp = { AudioPlaybackEngine.updatePreDsp(it) }
+                        onSelectBand = { selectedBand = it }
                     )
+                }
+                HorizontalDivider(color = AurallisColors.BorderSubtle, thickness = 0.5.dp)
+            }
 
-                    AurallisCard(title = "その他 DSP") {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (!pinGraphTop) {
+                    PeqResponseGraph(
+                        pre = pre,
+                        selectedBand = selectedBand,
+                        onSelectBand = { selectedBand = it }
+                    )
+                }
+
+                PeqBandsControlCard(
+                    pre = pre,
+                    selectedBand = selectedBand,
+                    onSelectBand = { selectedBand = it },
+                    onUpdatePreDsp = { AudioPlaybackEngine.updatePreDsp(it) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeFullScreenDspContent(
+    uiState: PlaybackUiState,
+    settings: DspSettings,
+    scrollState: ScrollState
+) {
+    val pre = settings.preDsp
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        AurallisCard(title = "DSP") {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "クロスフィード",
+                                color = AurallisColors.TextPrimary,
+                                fontSize = 13.sp
+                            )
+                            InfoPopupButton(
+                                title = "クロスフィード",
+                                description = "左右の音をわずかに反対側へ混ぜることで、ヘッドホン・イヤホン特有の頭内定位を和らげ、スピーカーに近い自然な音場を再現する機能です。BS2B 標準は定番の自然な方式、ITD 高度は時間差まで考慮した立体的な方式です。"
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1931,7 +2147,13 @@ private fun PeqDspControlTab(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("ISO 226 ダイナミック・ラウドネス", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+                                Text("ISO 226 ダイナミック・ラウドネス", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                                InfoPopupButton(
+                                    title = "ISO 226 ダイナミック・ラウドネス",
+                                    description = "人間の聴覚特性（等ラウドネス曲線 ISO 226）に基づき、小音量で聴くときに痩せやすい低音と高音を音量に応じて自動で補正する機能です。小音量リスニングでもバランスの良い音を保てます。"
+                                )
+                            }
                             Switch(
                                 checked = pre.loudnessEnabled,
                                 onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessEnabled = it)) }
@@ -1956,7 +2178,13 @@ private fun PeqDspControlTab(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("ラウドネス・ノーマライゼーション", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+                                Text("ラウドネス・ノーマライゼーション", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                                InfoPopupButton(
+                                    title = "ラウドネス・ノーマライゼーション",
+                                    description = "アルバムや曲ごとの録音レベル差を目標ラウドネス（LUFS）に自動で揃える機能です。「曲ごと」は曲中の抑揚を保ったまま一定ゲインで揃え、「動的」はリアルタイムに追従します。"
+                                )
+                            }
                             Switch(
                                 checked = pre.loudnessNormEnabled,
                                 onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessNormEnabled = it)) }
@@ -1995,62 +2223,21 @@ private fun PeqDspControlTab(
                                     }
                                 }
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                listOf(
-                                    -23.0 to "-23 EBU",
-                                    -16.0 to "-16 標準",
-                                    -14.0 to "-14 配信",
-                                    -11.0 to "-11 大きめ"
-                                ).forEach { (lufs, label) ->
-                                    val sel = abs(pre.loudnessNormTargetLufs - lufs) < 0.5
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(if (sel) AurallisColors.GoldDarkBg else AurallisColors.BgControl)
-                                            .border(
-                                                0.75.dp,
-                                                if (sel) AurallisColors.Gold else AurallisColors.BorderSubtle,
-                                                RoundedCornerShape(7.dp)
-                                            )
-                                            .clickable { AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessNormTargetLufs = lufs)) }
-                                            .padding(vertical = 5.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            color = if (sel) AurallisColors.GoldBright else AurallisColors.TextSecondary,
-                                            fontSize = 10.sp,
-                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            val modeTag = if (pre.loudnessNormMode == LoudnessNormMode.TRACK && !uiState.upnpEnabled) "曲ごと" else "動的"
+                            val normStatusText = if (uiState.isPlaying) {
+                                String.format("%s %+.1f dB", modeTag, uiState.loudnessNormGainDb)
+                            } else {
+                                "待機中"
+                            }
+                            HorizontalLufsSeekbar(
+                                valueLufs = pre.loudnessNormTargetLufs,
+                                statusText = normStatusText,
+                                statusActive = uiState.isPlaying,
+                                onValueChange = { nextLufs ->
+                                    AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessNormTargetLufs = nextLufs))
                                 }
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            GoldSlider("目標ラウドネス", pre.loudnessNormTargetLufs, -23.0..-10.0, "%.0f LUFS") {
-                                AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessNormTargetLufs = it.roundToInt().toDouble()))
-                            }
-                            if (uiState.isPlaying) {
-                                val modeTag = if (pre.loudnessNormMode == LoudnessNormMode.TRACK && !uiState.upnpEnabled) "曲ごと補正" else "動的補正"
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End
-                                ) {
-                                    Text(
-                                        text = String.format("%s %+.1f dB", modeTag, uiState.loudnessNormGainDb),
-                                        color = AurallisColors.IceBlue,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = FontFamily.Monospace
-                                    )
-                                }
-                            }
+                            )
                         }
 
                         HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 6.dp))
@@ -2060,7 +2247,13 @@ private fun PeqDspControlTab(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("NOS DAC 逆 Sinc 高域補償", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+                                Text("NOS DAC 逆 Sinc 高域補償", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                                InfoPopupButton(
+                                    title = "NOS DAC 逆 Sinc 高域補償",
+                                    description = "ノンオーバーサンプリング（NOS）方式の DAC で物理的に生じる高域の減衰（Sinc ロールオフ）を、逆特性のフィルターで補正して本来の高域特性に近づける機能です。"
+                                )
+                            }
                             Switch(
                                 checked = pre.nosSincComp,
                                 onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(nosSincComp = it)) }
@@ -2071,7 +2264,13 @@ private fun PeqDspControlTab(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("極性反転（180°）", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+                                Text("極性反転（180°）", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                                InfoPopupButton(
+                                    title = "極性反転（180°）",
+                                    description = "音声波形のプラスとマイナス（絶対位相）を 180° 反転します。録音や接続するオーディオ機器の位相特性に合わせたい場合に使用します。"
+                                )
+                            }
                             Switch(
                                 checked = pre.invertPolarity,
                                 onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(invertPolarity = it)) }
@@ -2080,9 +2279,6 @@ private fun PeqDspControlTab(
                         GoldSlider("L/R バランス", pre.balanceDb, -6.0..6.0, "%+.1f dB") {
                             AudioPlaybackEngine.updatePreDsp(pre.copy(balanceDb = (it * 2).roundToInt() / 2.0))
                         }
-                    }
-                }
-            }
         }
     }
 }
@@ -2126,11 +2322,17 @@ private fun <T> GoldDropdown(
     selectedText: String,
     options: List<Pair<T, String>>,
     onSelect: (T) -> Unit,
-    compact: Boolean = false
+    compact: Boolean = false,
+    infoDescription: String? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = if (compact) 2.dp else 4.dp)) {
-        Text(label, color = AurallisColors.TextMuted, fontSize = if (compact) 10.5.sp else 11.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(label, color = AurallisColors.TextMuted, fontSize = if (compact) 10.5.sp else 11.sp)
+            if (!infoDescription.isNullOrBlank()) {
+                InfoPopupButton(title = label, description = infoDescription, modifier = Modifier.size(20.dp))
+            }
+        }
         Spacer(modifier = Modifier.height(if (compact) 2.dp else 3.dp))
         Box {
             Row(
@@ -2162,6 +2364,153 @@ private fun <T> GoldDropdown(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Minimalist horizontal LUFS seekbar matching Windows Aurallis Core (-23 .. -10 LUFS, default -16 LUFS).
+ * Tap or drag along the rail to adjust integer LUFS; double-tap to reset to -16 LUFS.
+ */
+@Composable
+private fun HorizontalLufsSeekbar(
+    valueLufs: Double,
+    statusText: String,
+    statusActive: Boolean,
+    onValueChange: (Double) -> Unit
+) {
+    val minLufs = -23.0
+    val maxLufs = -10.0
+    val span = maxLufs - minLufs // 13.0
+    val clamped = valueLufs.coerceIn(minLufs, maxLufs)
+    val frac = ((clamped - minLufs) / span).toFloat().coerceIn(0f, 1f)
+    val frac16 = ((-16.0 - minLufs) / span).toFloat() // 7 / 13 ≈ 0.5385
+    val isLight = AurallisColors.isLightMode
+    val onChangeRef by rememberUpdatedState(onValueChange)
+
+    fun emitFromX(x: Float, widthPx: Float, padPx: Float) {
+        val usable = (widthPx - padPx * 2f).coerceAtLeast(1f)
+        val f = ((x - padPx) / usable).coerceIn(0f, 1f)
+        val lufs = (minLufs + f * span).roundToInt().toDouble().coerceIn(minLufs, maxLufs)
+        onChangeRef(lufs)
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = String.format(java.util.Locale.US, "%.0f LUFS", clamped),
+                color = AurallisColors.TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = statusText,
+                color = if (statusActive) AurallisColors.IceBlue else AurallisColors.TextMuted,
+                fontSize = 11.sp,
+                fontWeight = if (statusActive) FontWeight.SemiBold else FontWeight.Normal,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        val railTrackColor = if (isLight) Color(0xB8C4D2E4) else Color(0xFF2A3242)
+        val fillColor = AurallisColors.Gold.copy(alpha = 0.88f)
+        val thumbColor = AurallisColors.GoldBright
+        val thumbHalo = if (isLight) Color(0xEBFFFFFF) else Color(0xFF0F141E)
+        val tickDotColor = if (isLight) Color(0x8892A3B8) else Color(0x885C6880)
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(30.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = { onChangeRef(-16.0) },
+                        onTap = { offset -> emitFromX(offset.x, size.width.toFloat(), 10.dp.toPx()) }
+                    )
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        emitFromX(change.position.x, size.width.toFloat(), 10.dp.toPx())
+                    }
+                }
+        ) {
+            val padX = 10.dp.toPx()
+            val railLeft = padX
+            val railRight = (size.width - padX).coerceAtLeast(railLeft + 1f)
+            val railW = railRight - railLeft
+            val cy = size.height * 0.5f
+            val railH = 4.dp.toPx()
+            val rCorner = CornerRadius(railH * 0.5f, railH * 0.5f)
+
+            // Base rail
+            drawRoundRect(
+                color = railTrackColor,
+                topLeft = Offset(railLeft, cy - railH * 0.5f),
+                size = Size(railW, railH),
+                cornerRadius = rCorner
+            )
+            // Subtle default -16 LUFS notch on rail
+            val x16 = railLeft + frac16 * railW
+            drawLine(
+                color = tickDotColor,
+                start = Offset(x16, cy - 5.dp.toPx()),
+                end = Offset(x16, cy + 5.dp.toPx()),
+                strokeWidth = 1.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            // Active fill
+            val thumbX = railLeft + frac * railW
+            if (thumbX > railLeft + 1f) {
+                drawRoundRect(
+                    color = fillColor,
+                    topLeft = Offset(railLeft, cy - railH * 0.5f),
+                    size = Size(thumbX - railLeft, railH),
+                    cornerRadius = rCorner
+                )
+            }
+            // Crisp circular thumb
+            val thumbR = 7.5.dp.toPx()
+            drawCircle(color = thumbColor, radius = thumbR, center = Offset(thumbX, cy))
+            drawCircle(
+                color = thumbHalo,
+                radius = thumbR,
+                center = Offset(thumbX, cy),
+                style = Stroke(width = 1.8.dp.toPx())
+            )
+        }
+        // Aligned -23 / -16 / -10 tick labels right underneath
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp)
+        ) {
+            Text(
+                text = "-23",
+                color = AurallisColors.TextMuted,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.align(Alignment.CenterStart)
+            )
+            Text(
+                text = "-16",
+                color = AurallisColors.TextMuted,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.offset(x = (maxWidth * frac16 - 12.dp).coerceAtLeast(24.dp))
+            )
+            Text(
+                text = "-10",
+                color = AurallisColors.TextMuted,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
         }
     }
 }

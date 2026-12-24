@@ -11,13 +11,15 @@ import android.os.ParcelFileDescriptor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class DecodedTrackInfo(
     val sampleRate: Int,
     val channels: Int,
     val bitsPerSample: Int,
     val durationSec: Double,
-    val codecLabel: String
+    val codecLabel: String,
+    val bitrateKbps: Int = 0
 )
 
 /**
@@ -44,6 +46,35 @@ class UnifiedAudioDecoder(private val context: Context) {
     var info: DecodedTrackInfo = DecodedTrackInfo(44100, 2, 16, 0.0, "")
         private set
 
+    private fun computeBitrateKbps(
+        codecLabel: String,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int,
+        durationSec: Double,
+        totalFileBytes: Long,
+        formatBitrateBps: Int = 0
+    ): Int {
+        if (formatBitrateBps > 0) {
+            return ((formatBitrateBps + 500) / 1000).coerceAtLeast(1)
+        }
+        val ch = channels.coerceAtLeast(1)
+        if (codecLabel.startsWith("DSF") || codecLabel.startsWith("DFF")) {
+            // Native 1-bit DSD bitrate: e.g. DSD64 (88.2k decimated * 32 * 2ch = 5645 kbps)
+            val dsdFactor = if (sampleRate == 88200 || sampleRate == 96000) 32L else 32L
+            return ((sampleRate.toLong() * dsdFactor * ch + 500L) / 1000L).toInt().coerceAtLeast(1)
+        }
+        if (codecLabel.startsWith("WAV") || codecLabel == "AIFF") {
+            val bits = bitsPerSample.coerceAtLeast(16)
+            return ((sampleRate.toLong() * ch * bits + 500L) / 1000L).toInt().coerceAtLeast(1)
+        }
+        if (totalFileBytes > 0L && durationSec > 0.5) {
+            val bps = (totalFileBytes.toDouble() * 8.0) / durationSec
+            return (bps / 1000.0).roundToInt().coerceAtLeast(1)
+        }
+        return 0
+    }
+
     fun openTrack(track: TrackItem): DecodedTrackInfo {
         if (track.isSmb) {
             val cfg = AudioPlaybackEngine.getSmbServer(track.smbServerId)
@@ -69,8 +100,8 @@ class UnifiedAudioDecoder(private val context: Context) {
         }
         smbSource = src
 
-        // Try native C++ bit-exact FP64 reader first for FLAC, WAV, AIFF, DSF over 8 MB read-ahead RAM cache
-        if (ext in setOf("flac", "wav", "wave", "aif", "aiff", "aifc", "dsf") || ext.isEmpty()) {
+        // Try native C++ bit-exact FP64 reader first for FLAC, WAV, AIFF, DSF, DFF over 8 MB read-ahead RAM cache
+        if (ext in setOf("flac", "wav", "wave", "aif", "aiff", "aifc", "dsf", "dff") || ext.isEmpty()) {
             val h = AurallisNative.nativeFileOpenStream(src, totalSize, ext)
             if (h != 0L) {
                 val arr = AurallisNative.nativeFileGetInfo(h)
@@ -82,14 +113,20 @@ class UnifiedAudioDecoder(private val context: Context) {
                         3 -> "AIFF"
                         4 -> "DSF (Native DSD)"
                         5 -> "FLAC (Native FP64)"
+                        6 -> "DFF (Native DSD)"
                         else -> "Native"
                     }
+                    val sr = arr[0].toInt()
+                    val ch = arr[1].toInt()
+                    val bps = arr[2].toInt()
+                    val dur = arr[3]
                     info = DecodedTrackInfo(
-                        sampleRate = arr[0].toInt(),
-                        channels = arr[1].toInt(),
-                        bitsPerSample = arr[2].toInt(),
-                        durationSec = arr[3],
-                        codecLabel = codecName
+                        sampleRate = sr,
+                        channels = ch,
+                        bitsPerSample = bps,
+                        durationSec = dur,
+                        codecLabel = codecName,
+                        bitrateKbps = computeBitrateKbps(codecName, sr, ch, bps, dur, totalSize)
                     )
                     return info
                 } else {
@@ -101,7 +138,7 @@ class UnifiedAudioDecoder(private val context: Context) {
         // Fallback to Android MediaExtractor + MediaCodec via MediaDataSource (MP3, M4A/AAC/ALAC, OGG, OPUS)
         val ex = MediaExtractor()
         ex.setDataSource(src)
-        return openMediaExtractorTrack(ex)
+        return openMediaExtractorTrack(ex, totalSize)
     }
 
     fun openHttpStream(url: String, protocolInfoHint: String = ""): DecodedTrackInfo {
@@ -116,8 +153,8 @@ class UnifiedAudioDecoder(private val context: Context) {
         httpSource = src
         val ext = src.detectedExtension
 
-        // Try native C++ bit-exact FP64 reader first for FLAC, WAV, AIFF, DSF
-        if (ext in setOf("flac", "wav", "wave", "aif", "aiff", "aifc", "dsf") || ext.isEmpty()) {
+        // Try native C++ bit-exact FP64 reader first for FLAC, WAV, AIFF, DSF, DFF
+        if (ext in setOf("flac", "wav", "wave", "aif", "aiff", "aifc", "dsf", "dff") || ext.isEmpty()) {
             val streamSize = if (totalSize > 0L) totalSize else Long.MAX_VALUE / 4
             val h = AurallisNative.nativeFileOpenStream(src, streamSize, ext)
             if (h != 0L) {
@@ -130,14 +167,20 @@ class UnifiedAudioDecoder(private val context: Context) {
                         3 -> "AIFF"
                         4 -> "DSF (Native DSD)"
                         5 -> "FLAC (Native FP64)"
+                        6 -> "DFF (Native DSD)"
                         else -> "Native"
                     }
+                    val sr = arr[0].toInt()
+                    val ch = arr[1].toInt()
+                    val bps = arr[2].toInt()
+                    val dur = arr[3]
                     info = DecodedTrackInfo(
-                        sampleRate = arr[0].toInt(),
-                        channels = arr[1].toInt(),
-                        bitsPerSample = arr[2].toInt(),
-                        durationSec = arr[3],
-                        codecLabel = codecName
+                        sampleRate = sr,
+                        channels = ch,
+                        bitsPerSample = bps,
+                        durationSec = dur,
+                        codecLabel = codecName,
+                        bitrateKbps = computeBitrateKbps(codecName, sr, ch, bps, dur, totalSize)
                     )
                     return info
                 } else {
@@ -148,7 +191,7 @@ class UnifiedAudioDecoder(private val context: Context) {
 
         val ex = MediaExtractor()
         ex.setDataSource(src)
-        return openMediaExtractorTrack(ex)
+        return openMediaExtractorTrack(ex, totalSize)
     }
 
     fun open(uri: Uri, extensionHint: String): DecodedTrackInfo {
@@ -157,9 +200,10 @@ class UnifiedAudioDecoder(private val context: Context) {
         val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
             ?: throw IllegalStateException("ファイルを開けませんでした")
         pfd = descriptor
+        val totalSize = try { descriptor.statSize } catch (_: Throwable) { -1L }
 
-        // Try native C++ bit-exact reader first for FLAC, WAV, AIFF, DSF (immune to Android vendor MediaCodec quirks)
-        if (ext in setOf("flac", "wav", "wave", "aif", "aiff", "aifc", "dsf") || ext.isEmpty()) {
+        // Try native C++ bit-exact reader first for FLAC, WAV, AIFF, DSF, DFF (immune to Android vendor MediaCodec quirks)
+        if (ext in setOf("flac", "wav", "wave", "aif", "aiff", "aifc", "dsf", "dff") || ext.isEmpty()) {
             val h = AurallisNative.nativeFileOpen(descriptor.fd, ext)
             if (h != 0L) {
                 val arr = AurallisNative.nativeFileGetInfo(h)
@@ -171,14 +215,20 @@ class UnifiedAudioDecoder(private val context: Context) {
                         3 -> "AIFF"
                         4 -> "DSF (Native DSD)"
                         5 -> "FLAC (Native FP64)"
+                        6 -> "DFF (Native DSD)"
                         else -> "Native"
                     }
+                    val sr = arr[0].toInt()
+                    val ch = arr[1].toInt()
+                    val bps = arr[2].toInt()
+                    val dur = arr[3]
                     info = DecodedTrackInfo(
-                        sampleRate = arr[0].toInt(),
-                        channels = arr[1].toInt(),
-                        bitsPerSample = arr[2].toInt(),
-                        durationSec = arr[3],
-                        codecLabel = codecName
+                        sampleRate = sr,
+                        channels = ch,
+                        bitsPerSample = bps,
+                        durationSec = dur,
+                        codecLabel = codecName,
+                        bitrateKbps = computeBitrateKbps(codecName, sr, ch, bps, dur, totalSize)
                     )
                     return info
                 } else {
@@ -190,10 +240,10 @@ class UnifiedAudioDecoder(private val context: Context) {
         // Fallback to Android MediaExtractor + MediaCodec (FLAC, MP3, M4A/AAC/ALAC, OGG, OPUS, etc.)
         val ex = MediaExtractor()
         ex.setDataSource(descriptor.fileDescriptor)
-        return openMediaExtractorTrack(ex)
+        return openMediaExtractorTrack(ex, totalSize)
     }
 
-    private fun openMediaExtractorTrack(ex: MediaExtractor): DecodedTrackInfo {
+    private fun openMediaExtractorTrack(ex: MediaExtractor, totalFileBytes: Long = -1L): DecodedTrackInfo {
         var trackIndex = -1
         var format: MediaFormat? = null
         for (i in 0 until ex.trackCount) {
@@ -216,6 +266,9 @@ class UnifiedAudioDecoder(private val context: Context) {
         val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
         val bits = if (format.containsKey("bits-per-sample")) format.getInteger("bits-per-sample") else 0
+        val formatBitrateBps = if (format.containsKey(MediaFormat.KEY_BIT_RATE)) {
+            try { format.getInteger(MediaFormat.KEY_BIT_RATE) } catch (_: Throwable) { 0 }
+        } else 0
 
         val mc = MediaCodec.createDecoderByType(mime)
         mc.configure(format, null, null, 0)
@@ -248,12 +301,15 @@ class UnifiedAudioDecoder(private val context: Context) {
             mime.contains("opus") -> "OPUS"
             else -> mime.removePrefix("audio/").uppercase()
         }
+        val durSec = durationUs / 1_000_000.0
+        val resolvedBits = if (bits > 0) bits else 16
         info = DecodedTrackInfo(
             sampleRate = sampleRate,
             channels = channels,
-            bitsPerSample = if (bits > 0) bits else 16,
-            durationSec = durationUs / 1_000_000.0,
-            codecLabel = niceCodec
+            bitsPerSample = resolvedBits,
+            durationSec = durSec,
+            codecLabel = niceCodec,
+            bitrateKbps = computeBitrateKbps(niceCodec, sampleRate, channels, resolvedBits, durSec, totalFileBytes, formatBitrateBps)
         )
         return info
     }

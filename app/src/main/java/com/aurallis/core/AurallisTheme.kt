@@ -3,16 +3,20 @@ package com.aurallis.core
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import kotlinx.coroutines.launch
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
@@ -29,6 +33,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -62,16 +69,16 @@ object AurallisColors {
     val TextMuted: Color get() = if (isLightMode) Color(0xFF8290A8) else Color(0xFF5F6E86)
     val TextDisabled: Color get() = if (isLightMode) Color(0xFFA8B2C4) else Color(0xFF546074)
 
-    val Gold: Color get() = if (isLightMode) Color(0xFFDAB25C) else Color(0xFFD4B06C)
-    val GoldBright: Color get() = if (isLightMode) Color(0xFFC69A3E) else Color(0xFFEACC90)
-    val GoldDim: Color get() = if (isLightMode) Color(0xFFE8CC8E) else Color(0xFF6C5A38)
-    val GoldDarkBg: Color get() = if (isLightMode) Color(0xEBFFF7E2) else Color(0xFF2C2416)
+    val Gold: Color get() = if (isLightMode) Color(0xFFE8BE5A) else Color(0xFFD4B06C)
+    val GoldBright: Color get() = if (isLightMode) Color(0xFFDFA936) else Color(0xFFEACC90)
+    val GoldDim: Color get() = if (isLightMode) Color(0xFFF2D998) else Color(0xFF6C5A38)
+    val GoldDarkBg: Color get() = if (isLightMode) Color(0xF0FFF9E8) else Color(0xFF2C2416)
 
     val Emerald: Color get() = if (isLightMode) Color(0xFF2EAD7F) else Color(0xFF34D399)
     val EmeraldBg: Color get() = if (isLightMode) Color(0xEBE8FBF4) else Color(0xFF103027)
     val EmeraldBorder: Color get() = if (isLightMode) Color(0xFF9EE2C8) else Color(0xFF267058)
 
-    val Amber: Color get() = if (isLightMode) Color(0xFFD98F32) else Color(0xFFEEA24A)
+    val Amber: Color get() = if (isLightMode) Color(0xFFE8A23B) else Color(0xFFEEA24A)
     val AmberBg: Color get() = if (isLightMode) Color(0xEBFFF6E4) else Color(0xFF362210)
     val AmberBorder: Color get() = if (isLightMode) Color(0xFFF2C886) else Color(0xFF7C4E22)
 
@@ -285,11 +292,11 @@ fun GlowingSeekBar(
             val trackEnd = (size.width - pad).coerceAtLeast(trackStart + 1f)
             val trackLen = trackEnd - trackStart
             val activeX = trackStart + trackLen * displayFrac
-            val trackH = 3.5.dp.toPx()
+            val trackH = if (localDragging) 6.dp.toPx() else 5.dp.toPx()
 
-            // Inactive obsidian groove
+            // Inactive groove
             drawLine(
-                color = AurallisColors.BorderControl.copy(alpha = 0.7f),
+                color = AurallisColors.BorderControl.copy(alpha = 0.72f),
                 start = Offset(trackStart, cy),
                 end = Offset(trackEnd, cy),
                 strokeWidth = trackH,
@@ -297,36 +304,24 @@ fun GlowingSeekBar(
             )
 
             if (displayFrac > 0.001f) {
-                // Multi-layered soft ambient glow (Qobuz-like warm champagne bloom)
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            AurallisColors.GoldDim.copy(alpha = 0.14f),
-                            AurallisColors.Gold.copy(alpha = 0.24f),
-                            AurallisColors.GoldBright.copy(alpha = 0.34f)
-                        ),
-                        startX = trackStart,
-                        endX = activeX
-                    ),
-                    start = Offset(trackStart, cy),
-                    end = Offset(activeX, cy),
-                    strokeWidth = trackH * 4.2f,
-                    cap = StrokeCap.Round
-                )
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            AurallisColors.Gold.copy(alpha = 0.28f),
-                            AurallisColors.GoldBright.copy(alpha = 0.50f)
-                        ),
-                        startX = trackStart,
-                        endX = activeX
-                    ),
-                    start = Offset(trackStart, cy),
-                    end = Offset(activeX, cy),
-                    strokeWidth = trackH * 2.1f,
-                    cap = StrokeCap.Round
-                )
+                // Smooth continuous Gaussian-blurred glow (no thumb dot, richer bloom)
+                val glowRadiusPx = if (localDragging) 11.dp.toPx() else 9.dp.toPx()
+                val glowAlpha = if (AurallisColors.isLightMode) {
+                    if (localDragging) 0.84f else 0.70f
+                } else {
+                    if (localDragging) 0.94f else 0.82f
+                }
+                drawIntoCanvas { canvas ->
+                    val blurPaint = android.graphics.Paint().apply {
+                        isAntiAlias = true
+                        style = android.graphics.Paint.Style.STROKE
+                        strokeCap = android.graphics.Paint.Cap.ROUND
+                        strokeWidth = trackH * 2.15f
+                        color = AurallisColors.GoldBright.copy(alpha = glowAlpha).toArgb()
+                        maskFilter = android.graphics.BlurMaskFilter(glowRadiusPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
+                    }
+                    canvas.nativeCanvas.drawLine(trackStart, cy, activeX, cy, blurPaint)
+                }
                 // Crisp luminous core line
                 drawLine(
                     brush = Brush.horizontalGradient(
@@ -340,31 +335,6 @@ fun GlowingSeekBar(
                     cap = StrokeCap.Round
                 )
             }
-
-            // Soft glowing thumb halo + jewel dot
-            val thumbR = if (localDragging) 7.5.dp.toPx() else 5.5.dp.toPx()
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        AurallisColors.GoldBright.copy(alpha = if (localDragging) 0.55f else 0.36f),
-                        Color.Transparent
-                    ),
-                    center = Offset(activeX, cy),
-                    radius = thumbR * 2.6f
-                ),
-                radius = thumbR * 2.6f,
-                center = Offset(activeX, cy)
-            )
-            drawCircle(
-                color = AurallisColors.GoldBright,
-                radius = thumbR,
-                center = Offset(activeX, cy)
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.7f),
-                radius = thumbR * 0.38f,
-                center = Offset(activeX, cy)
-            )
         }
     }
 }
@@ -704,6 +674,26 @@ fun HiResBadge(modifier: Modifier = Modifier) {
     }
 }
 
+@Composable
+fun DsdBadge(modifier: Modifier = Modifier) {
+    val light = AurallisColors.isLightMode
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (light) Color(0xF0ECFDF5) else AurallisColors.EmeraldBg.copy(alpha = 0.92f))
+            .border(0.85.dp, AurallisColors.Emerald, RoundedCornerShape(4.dp))
+            .padding(horizontal = 5.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = "DSD",
+            color = AurallisColors.Emerald,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.5.sp
+        )
+    }
+}
+
 /**
  * Clean Explorer-style folder vector icon (classic top tab + body).
  */
@@ -937,6 +927,150 @@ fun RepeatIcon(one: Boolean, color: Color, modifier: Modifier = Modifier) {
                 cap = StrokeCap.Round
             )
         }
+    }
+}
+
+/**
+ * Monochrome circled 'i' vector icon for feature explanations.
+ */
+@Composable
+fun InfoCircleIcon(color: Color = AurallisColors.TextMuted, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val r = (minOf(size.width, size.height) / 2f) - 1.dp.toPx()
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        drawCircle(
+            color = color,
+            radius = r,
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.35.dp.toPx())
+        )
+        // Dot of 'i'
+        drawCircle(
+            color = color,
+            radius = 1.15.dp.toPx(),
+            center = Offset(cx, cy - r * 0.36f)
+        )
+        // Stem of 'i'
+        drawLine(
+            color = color,
+            start = Offset(cx, cy - r * 0.06f),
+            end = Offset(cx, cy + r * 0.48f),
+            strokeWidth = 1.55.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+/**
+ * Compact circled 'i' info button that shows a clean popup dialog explaining the setting.
+ */
+@Composable
+fun InfoPopupButton(
+    title: String,
+    description: String,
+    modifier: Modifier = Modifier
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(
+        modifier = modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .clickable { open = true },
+        contentAlignment = Alignment.Center
+    ) {
+        InfoCircleIcon(
+            color = AurallisColors.TextMuted,
+            modifier = Modifier.size(16.dp)
+        )
+    }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            containerColor = AurallisColors.BgDialog,
+            title = {
+                Text(
+                    text = title,
+                    color = AurallisColors.GoldBright,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = description,
+                    color = AurallisColors.TextPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { open = false }) {
+                    Text(
+                        text = "閉じる",
+                        color = AurallisColors.GoldBright,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        )
+    }
+}
+
+/**
+ * Monochrome minimal Home house vector icon for bottom navigation.
+ */
+@Composable
+fun HomeNavIcon(color: Color = AurallisColors.TextMuted, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.75.dp.toPx()
+        val path = Path().apply {
+            moveTo(w * 0.14f, h * 0.48f)
+            lineTo(w * 0.50f, h * 0.14f)
+            lineTo(w * 0.86f, h * 0.48f)
+            moveTo(w * 0.24f, h * 0.42f)
+            lineTo(w * 0.24f, h * 0.86f)
+            lineTo(w * 0.76f, h * 0.86f)
+            lineTo(w * 0.76f, h * 0.42f)
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+/**
+ * Monochrome notebook-style Lyrics icon (rounded page with horizontal lines).
+ */
+@Composable
+fun LyricsNoteIcon(color: Color = AurallisColors.TextSecondary, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.6.dp.toPx()
+        val rectLeft = w * 0.16f
+        val rectTop = h * 0.10f
+        val rectW = w * 0.68f
+        val rectH = h * 0.80f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(rectLeft, rectTop),
+            size = Size(rectW, rectH),
+            cornerRadius = CornerRadius(2.4.dp.toPx(), 2.4.dp.toPx()),
+            style = Stroke(width = sw)
+        )
+        val lineLeft = rectLeft + rectW * 0.20f
+        val lineRightFull = rectLeft + rectW * 0.80f
+        val lineRightShort = rectLeft + rectW * 0.60f
+        val lineSw = 1.4.dp.toPx()
+        drawLine(color, Offset(lineLeft, rectTop + rectH * 0.28f), Offset(lineRightFull, rectTop + rectH * 0.28f), lineSw, StrokeCap.Round)
+        drawLine(color, Offset(lineLeft, rectTop + rectH * 0.46f), Offset(lineRightFull, rectTop + rectH * 0.46f), lineSw, StrokeCap.Round)
+        drawLine(color, Offset(lineLeft, rectTop + rectH * 0.64f), Offset(lineRightFull, rectTop + rectH * 0.64f), lineSw, StrokeCap.Round)
+        drawLine(color, Offset(lineLeft, rectTop + rectH * 0.80f), Offset(lineRightShort, rectTop + rectH * 0.80f), lineSw, StrokeCap.Round)
     }
 }
 

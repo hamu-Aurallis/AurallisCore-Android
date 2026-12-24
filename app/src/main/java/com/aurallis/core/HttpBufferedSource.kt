@@ -379,6 +379,7 @@ class HttpBufferedSource(
         when {
             ct.contains("flac") -> return "flac"
             ct.contains("dsf") -> return "dsf"
+            ct.contains("dff") || ct.contains("dsdiff") -> return "dff"
             ct.contains("wav") || ct.contains("wave") -> return "wav"
             ct.contains("aiff") || ct.contains("aifc") -> return "aiff"
             ct.contains("alac") || ct.contains("mp4") || ct.contains("m4a") || ct.contains("aac") -> return "m4a"
@@ -387,7 +388,7 @@ class HttpBufferedSource(
         }
         val path = url.substringBefore('?').substringBefore('#')
         val ext = path.substringAfterLast('.', "").lowercase()
-        if (ext in setOf("flac", "wav", "aiff", "aif", "aifc", "dsf", "mp3", "m4a", "aac", "ogg", "opus")) {
+        if (ext in setOf("flac", "wav", "aiff", "aif", "aifc", "dsf", "dff", "mp3", "m4a", "aac", "ogg", "opus")) {
             return ext
         }
         return "flac"

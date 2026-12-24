@@ -7,12 +7,16 @@ data class TrackItem(
     val title: String,
     val artist: String = "",
     val album: String = "",
+    val albumArtist: String = "",
     val fileName: String = title,
     val extension: String = "",
     val albumId: Long = 0L,
     val folderName: String = "",
     val relativePath: List<String> = emptyList(), // Folder hierarchy relative to root folder
     val trackNumber: Int = 0,
+    val discNumber: Int = 0,
+    val year: String = "",
+    val genre: String = "",
     val durationMs: Long = 0L,
     val sampleRate: Int = 0,
     val bitsPerSample: Int = 0,
@@ -21,23 +25,39 @@ data class TrackItem(
     val smbFileSize: Long = 0L,
     val smbCoverPath: String? = null, // Optional folder artwork (cover.jpg/folder.jpg/etc.) in same SMB directory
     val localCoverUri: String? = null, // Optional folder artwork URI in same local SAF directory
+    val cueSheetUri: String? = null, // External .cue URI/SMB path or backing file path for embedded CUESHEET
+    val cueStartSec: Double = 0.0,
+    val cueEndSec: Double = 0.0, // <= 0.0 means play until physical EOF
+    val tagsLoaded: Boolean = false,
     val sourceId: String = "" // Owning local folder / SMB server / mediastore source id
 ) {
     val isSmb: Boolean
         get() = !smbServerId.isNullOrBlank() && !smbPath.isNullOrBlank()
 
+    val isCueTrack: Boolean
+        get() = !cueSheetUri.isNullOrBlank() || cueStartSec > 0.0 || cueEndSec > 0.0
+
+    val isDsd: Boolean
+        get() = extension.lowercase() in setOf("dsf", "dff")
     val isHiRes: Boolean
-        get() = extension.lowercase() in setOf("dsf", "dff") ||
+        get() = isDsd ||
             sampleRate > 48000 ||
             bitsPerSample >= 24
 
     val stableKey: String
-        get() = if (isSmb) {
-            "smb:$smbServerId/$smbPath"
-        } else if (relativePath.isNotEmpty()) {
-            relativePath.joinToString("/") + "/" + fileName
-        } else {
-            uri.toString()
+        get() {
+            val base = if (isSmb) {
+                "smb:$smbServerId/$smbPath"
+            } else if (relativePath.isNotEmpty()) {
+                relativePath.joinToString("/") + "/" + fileName
+            } else {
+                uri.toString()
+            }
+            return if (isCueTrack) {
+                "$base#cue=$trackNumber@${(cueStartSec * 1000.0).toLong()}"
+            } else {
+                base
+            }
         }
 }
 
@@ -94,7 +114,8 @@ data class AlbumGroup(
     val artist: String,
     val coverTrack: TrackItem,
     val trackIndices: List<Int>,
-    val isHiRes: Boolean = false
+    val isHiRes: Boolean = false,
+    val isDsd: Boolean = false
 )
 
 data class ArtistGroup(
@@ -149,7 +170,7 @@ enum class OrganicTopology(
     WARM(
         id = "aura-tube-warm",
         label = "SET 真空管 (Warm)",
-        pcTitle = "aura-tube-warm（艶・温かみ）",
+        pcTitle = "aura-tube-warm",
         shortBadge = "SET",
         desc = "直熱三極管風・豊かなH2の艶と温かみ",
         recDrive = 45.0,
@@ -162,7 +183,7 @@ enum class OrganicTopology(
     RICH(
         id = "aura-tube-rich",
         label = "POWER 真空管 (Rich)",
-        pcTitle = "aura-tube-rich（太さ・立体感）",
+        pcTitle = "aura-tube-rich",
         shortBadge = "POWER",
         desc = "A級パワー管＋大型鉄芯トランス風・立体感と太さ",
         recDrive = 50.0,
@@ -175,7 +196,7 @@ enum class OrganicTopology(
     CLASS_A(
         id = "aura-classa-pure",
         label = "純A級半導体 (Pure)",
-        pcTitle = "aura-classa-pure（純A級・高透明）",
+        pcTitle = "aura-classa-pure",
         shortBadge = "CLASS A",
         desc = "ディスクリート純A級・超低IMDと高透明感",
         recDrive = 50.0,
@@ -221,7 +242,7 @@ data class PreDspSettings(
     val loudnessVolRefDb: Double = -5.0,
     val loudnessNormEnabled: Boolean = false,
     val loudnessNormMode: LoudnessNormMode = LoudnessNormMode.TRACK,
-    val loudnessNormTargetLufs: Double = -14.0,
+    val loudnessNormTargetLufs: Double = -16.0,
     val nosSincComp: Boolean = false,
     val balanceDb: Double = 0.0,
     val invertPolarity: Boolean = false
@@ -260,26 +281,30 @@ data class DspSettings(
     val firstConnectSafetyVolumeDb: Double = -40.0,
     val usbOverride: UsbManualOverride = UsbManualOverride(),
     val upnpRendererEnabled: Boolean = false,
-    val drawerSwipeEnabled: Boolean = false, // Disabled by default to prevent conflict with edge-back swipe
+    val drawerSwipeEnabled: Boolean = true, // Enabled by default for quick drawer access from left edge
     val albumGridColumns: Int = 2, // User-adjustable 2..6 columns via pinch zoom or drawer setting
     val lightMode: Boolean = true, // Airy Sky-Mist Frosted-Glass Light Mode (default from v1.2.0)
+    val lockScreenArtEnabled: Boolean = false, // Full-screen lock screen artwork overlay (default OFF)
     val organic: OrganicSettings = OrganicSettings(),
     val preDsp: PreDspSettings = PreDspSettings()
 )
 
 data class PlaybackUiState(
     val tracks: List<TrackItem> = emptyList(),
+    val activeQueueKeys: List<String> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
     val isPaused: Boolean = false,
     val positionSec: Double = 0.0,
     val durationSec: Double = 0.0,
     val inputInfo: String = "停止中",
+    val inputBitrateInfo: String = "",
     val outputInfo: String = "-",
     val compactInputInfo: String = "",
     val compactOutputInfo: String = "",
     val isNativePassthrough: Boolean = false,
     val currentTrackHiRes: Boolean = false,
+    val currentTrackDsd: Boolean = false,
     val bitPerfectActive: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val shuffleEnabled: Boolean = false,

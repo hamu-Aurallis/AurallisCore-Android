@@ -771,7 +771,7 @@ private fun SettingsRootList(
     } • SafeHeadroom ${if (settings.safeHeadroom) "ON" else "OFF"}"
 
     val upnpSummary = if (uiState.upnpEnabled) "稼働中 • ${uiState.upnpEndpoint.ifBlank { UpnpAvRenderer.FRIENDLY_NAME }}" else "停止中"
-    val displaySummary = "${if (settings.lightMode) "ライト" else "ダーク"} • アルバム ${settings.albumGridColumns}列 • 左端スワイプ ${if (settings.drawerSwipeEnabled) "ON" else "OFF"}"
+    val displaySummary = "${if (settings.lightMode) "ライト" else "ダーク"} • アルバム ${settings.albumGridColumns}列 • ロック画面 ${if (settings.lockScreenArtEnabled) "ON" else "OFF"}"
     val aboutSummary = if (updateState.availableRelease != null) {
         "v$versionName • 新版 ${updateState.availableRelease?.tagName} あり"
     } else {
@@ -918,7 +918,7 @@ private fun SettingsRootList(
                     SettingsMenuItemRow(
                         iconKind = "file",
                         title = "単体ファイルを追加",
-                        subtitle = "FLAC / WAV / DSF / M4A / MP3",
+                        subtitle = "FLAC / WAV / DSF / DFF / M4A / MP3",
                         onClick = onPickFile
                     )
                 }
@@ -1610,6 +1610,30 @@ private fun SettingsUpnpPage(uiState: PlaybackUiState) {
 
 @Composable
 private fun SettingsDisplayPage(settings: DspSettings) {
+    val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    fun checkFullScreenIntentAllowed(): Boolean {
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                context.getSystemService(android.app.NotificationManager::class.java)?.canUseFullScreenIntent() == true
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            true
+        }
+    }
+    var canFullScreenIntent by remember { mutableStateOf(checkFullScreenIntentAllowed()) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                canFullScreenIntent = checkFullScreenIntentAllowed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1623,6 +1647,48 @@ private fun SettingsDisplayPage(settings: DspSettings) {
             checked = settings.lightMode,
             onCheckedChange = { AudioPlaybackEngine.updateLightMode(it) }
         )
+
+        HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
+        SettingsSectionHeader("ロック画面")
+        SettingsToggleRow(
+            title = "ロック画面にジャケット表示",
+            subtitle = "再生中の画面点灯時に全画面ジャケットを表示",
+            checked = settings.lockScreenArtEnabled,
+            onCheckedChange = { AudioPlaybackEngine.updateLockScreenArtEnabled(it) }
+        )
+        if (settings.lockScreenArtEnabled && !canFullScreenIntent &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(AurallisColors.BgControl)
+                        .border(0.75.dp, AurallisColors.GoldDim, RoundedCornerShape(9.dp))
+                        .clickable {
+                            try {
+                                val intent = Intent(
+                                    android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                    Uri.parse("package:${context.packageName}")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                            } catch (_: Throwable) {}
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "他アプリ使用中も全画面表示する権限を許可 ›",
+                        color = AurallisColors.GoldBright,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
 
         HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
         SettingsSectionHeader("ライブラリ表示")
