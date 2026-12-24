@@ -21,6 +21,7 @@ object AurallisNative {
     const val FMT_DSD_U32_BE = 5
     const val FMT_DSD_U32_LE = 6
     const val FMT_DSD_U16_LE = 7
+    const val FMT_FIIO_DSD_NATIVE = 8
 
     external fun nativeCreate(): Long
     external fun nativeDestroy(handle: Long)
@@ -149,6 +150,9 @@ object AurallisNative {
 
     // ALSA /dev/snd probe (DAP internal DAC capability check)
     external fun nativeProbeAlsa(): String
+
+    // Android system property reader via NDK __system_property_get (no hidden API restrictions)
+    external fun nativeGetSystemProperty(key: String): String
 
     // On-device FP64 ARM64 NEON DSP self-test
     external fun nativeSelfTest(): String

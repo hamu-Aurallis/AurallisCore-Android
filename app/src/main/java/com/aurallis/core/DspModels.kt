@@ -337,6 +337,7 @@ data class PlaybackUiState(
     val usbDacHasAssignedPeq: Boolean = false,
     val usbNegotiationSummary: String? = null,
     val usbPermissionGranted: Boolean = false,
+    val fiioDapCapabilities: FiioDapCapabilities = FiioDapCapabilities.NONE,
     val safetyNoticeMessage: String? = null,
     val upnpEnabled: Boolean = false,
     val upnpEndpoint: String = "",

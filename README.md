@@ -2,7 +2,7 @@
 
 **日本語** | **[English](README.en.md)**
 
-[![Version](https://img.shields.io/badge/release-v1.3.0-d4b06c?style=flat-square)](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/tag/v1.3.0)
+[![Version](https://img.shields.io/badge/release-v1.3.1-d4b06c?style=flat-square)](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/tag/v1.3.1)
 [![Platform](https://img.shields.io/badge/platform-Android%209.0%2B%20arm64--v8a-1b2434?style=flat-square)](#動作要件)
 [![License](https://img.shields.io/badge/license-GPLv3-34d399?style=flat-square)](LICENSE)
 [![Precision](https://img.shields.io/badge/DSP-64--bit%20FP64-7ab2f5?style=flat-square)](#主な機能)
@@ -12,9 +12,9 @@
 
 Windows 版 [Aurallis Core](https://github.com/hamu-Aurallis/AurallisCore) の 64-bit 浮動小数点（FP64）アップサンプリング・リアルタイム DSD 変調・出力段アナログモデリング **Aurallis Organic Engine**・12 バンド パラメトリック EQ・ITU-R BS.1770-4 ラウドネス・ノーマライゼーションを Android（`arm64-v8a` / Android 9.0+ / 16 KB ページ対応）へ移植し、OS ミキサーを完全バイパスする独自 UAC2 USB オーディオドライバ、ローカル＋NAS（SMB2/SMB3）音楽プレーヤー、軽量 UPnP AV レンダラーを統合したアプリです。
 
-> **最新正式リリース**：**`v1.3.0`**（[Releases から APK をダウンロード](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest)）
+> **最新正式リリース**：**`v1.3.1`**（[Releases から APK をダウンロード](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest)）
 >
-> `v1.3.0` では、ローカル再生履歴から音楽を楽しめる新 **`HOME` ハブ**（`HOME` / `CORE` / `PLAYER` の 3 タブ刷新）、**同期歌詞表示**（ローカル `.lrc` / 埋め込み歌詞優先＋オンライン自動取得・タップシーク対応）、**ジャケットブラー背景＆右スワイプ再生リスト編集**を備えた新 Now Playing、**`.dff`（DSDIFF）ネイティブ再生＆緑色 `DSD` バッジ**、**CUE シート完全対応**、**SMB／ローカル埋め込みタグ読込＆メタ情報編集**、**フォルダ階層フィルターバー**、**`ⓘ` 機能解説ポップアップ** を搭載しました。
+> `v1.3.1` では、**FiiO HiFi プレーヤー公式サードパーティ向けネイティブ DSD 再生プロトコル**に完全対応し、FiiO DAP の内蔵 DAC から **Native DSD64 / DSD128 / DSD256**（88.2 / 176.4 / 352.8 kHz・Android 12+ format `254` / Android 12 未満 `21`）および端末上限までの高レート PCM（最大 384 / 768 kHz）を直接出力できるようになりました。さらに `v1.3.0` で刷新した新 **`HOME` ハブ**、**同期歌詞表示**、**右スワイプ再生リスト編集**、**`.dff`（DSDIFF）＆ CUE シート対応**、**メタ情報編集**、**フォルダ階層フィルターバー**、**`ⓘ` 解説ポップアップ**もすべて搭載しています。
 
 ---
 
@@ -71,8 +71,9 @@ Windows 版 [Aurallis Core](https://github.com/hamu-Aurallis/AurallisCore) の 6
   - **ALSA Quirks 互換テーブル＋USB 手動オーバーライド**（AltSetting・DSD パッキング・DoP 整列・最大レート上限）および厳密な DSD/DoP 不整合停止ガード（PCM へ無断フォールバックせず安全停止）。
   - **OS 省電力制御・他アプリ起動時の音切れ抜本対策**：専用デコードスレッド分離（`DecodeRingBuffer` 1000 ms）、100% ロックフリー SPSC リングバッファ（FG 300 ms / BG 2500 ms 自動拡張）、軽量 48 kHz 無音キープアライブ、設定からのワンタップ **バッテリー最適化の除外** 導線、PCM 浅いアンダーラン復帰、xHCI ストール監視ウォッチドッグ（4.5 秒）、終了時カーネルドライバ再接続（`USBDEVFS_CONNECT`）、Android ADPF（API 31+）保護を搭載。
   - 1 秒周期ライブテレメトリ（直近 60 秒＋2 セッション履歴）と実機診断ログ `.txt` 保存／共有機能を搭載。
-- **Android DAP 内蔵 DAC 対応（Cayin N7 / Sony NW-WM1AM2 等）**：
-  - OS 側 DTA（SRC バイパス）を通過する標準 `AudioTrack`（最大 176.4 / 192 kHz・250 ms 安定バッファ・Android 9〜11 `Float32` ＆ 16-bit フォールバック対応・ストール自動復旧付き）。
+- **Android DAP 内蔵 DAC 対応（FiiO DAP / Cayin N7 / Sony NW-WM1AM2 等）**：
+  - **FiiO HiFi プレーヤー ネイティブ DSD プロトコル対応**：FiiO 公式サードパーティ仕様を自動検出し、内蔵 DAC から **Native DSD64 / DSD128 / DSD256**（44.1 kHz 系自動固定・開始前無音プリロール＆終了時コサインフェードアウト＋無音テール・シームレス曲切替）および端末対応上限までの高レート PCM（最大 384 / 768 kHz）を出力します。
+  - 一般的な Android DAP でも OS 側 DTA（SRC バイパス）を通過する標準 `AudioTrack`（最大 176.4 / 192 kHz・250 ms 安定バッファ・Android 9〜11 `Float32` ＆ 16-bit フォールバック対応・ストール自動復旧付き）に対応。
 - **軽量 UPnP AV レンダラー内蔵**：
   - BubbleUPnP / mconnect 等から Qobuz・TIDAL ハイレゾ音源を 8 MB RAM 先読み経由で 64-bit DSP＋独自 UAC2 出力（稼働中は内蔵プレーヤーと排他制御）。
 
@@ -105,7 +106,7 @@ Windows 版 [Aurallis Core](https://github.com/hamu-Aurallis/AurallisCore) の 6
 
 ## インストール ＆ アップデート方法
 
-1. [Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest) から最新の `AurallisCore-Android-v1.3.0.apk` を Android 端末へダウンロードしてインストールしてください。
+1. [Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest) から最新の `AurallisCore-Android-v1.3.1.apk` を Android 端末へダウンロードしてインストールしてください。
 2. 既に旧バージョンをお使いの場合は、起動時のアップデート通知ダイアログまたは **左上 `≡` → `アプリ情報・アップデート`** から直接ダウンロード・上書き更新できます（フォルダ・NAS 登録・お気に入り・プレイリスト・PEQ プリセット・各種 DSP 設定はそのまま引き継がれます）。
 
 > **ご注意（聴覚保護・省電力設定について）**

@@ -109,11 +109,14 @@ object AudioPlaybackEngine {
 
     private class AudioTrackSink(
         private val track: AudioTrack,
-        private val onCloseCleanup: (() -> Unit)? = null
+        private val onCloseCleanup: (() -> Unit)? = null,
+        val isFiioDsd: Boolean = false,
+        private val fiioSampleRate: Int = 0
     ) : AudioSink {
-        private val isFloatPcm = (track.audioFormat == AudioFormat.ENCODING_PCM_FLOAT)
+        private val isFloatPcm = !isFiioDsd && (track.audioFormat == AudioFormat.ENCODING_PCM_FLOAT)
         private var floatScratch = FloatArray(0)
         @Volatile private var aborted = false
+        @Volatile private var fiioPreRolled = false
 
         fun routedDeviceSummary(): String = try {
             track.routedDevice?.let { d -> "id=${d.id}/type=${d.type}/${d.productName}" } ?: "none"
@@ -121,11 +124,38 @@ object AudioPlaybackEngine {
             "unknown"
         }
 
+        fun writeFiioDsdSilence(durationMs: Int) {
+            if (!isFiioDsd || fiioSampleRate <= 0) return
+            val frames = ((fiioSampleRate.toLong() * durationMs.coerceIn(10, 200)) / 1000L).toInt().coerceAtLeast(256)
+            val silence = ByteArray(frames * FiioDapSupport.BYTES_PER_FRAME) { FiioDapSupport.DSD_SILENCE_BYTE }
+            var pos = 0
+            val deadline = System.nanoTime() + 400_000_000L
+            while (pos < silence.size && System.nanoTime() < deadline) {
+                val n = try {
+                    track.write(silence, pos, silence.size - pos, AudioTrack.WRITE_NON_BLOCKING)
+                } catch (_: Throwable) {
+                    break
+                }
+                if (n > 0) {
+                    pos += n
+                } else if (n < 0) {
+                    break
+                } else {
+                    try { Thread.sleep(2) } catch (_: InterruptedException) { break }
+                }
+            }
+        }
+
         override fun abortWrite() { aborted = true }
         override fun clearWriteAbort() { aborted = false }
 
         override fun start() {
             aborted = false
+            if (isFiioDsd && !fiioPreRolled) {
+                fiioPreRolled = true
+                // Pre-roll ~40 ms of neutral 0x69 DSD silence before starting playback to prevent DAC relay pops
+                writeFiioDsdSilence(40)
+            }
             track.play()
         }
 
@@ -461,6 +491,14 @@ object AudioPlaybackEngine {
             AurallisNative.nativeSetVolume(nativeHandle, cur.volumeDb.coerceAtMost(cur.maxVolumeDb), cur.muted)
             pushLiveAmp(cur.organic)
             pushLivePreDsp(cur.preDsp)
+            val fiioCaps = FiioDapSupport.detect()
+            _uiState.update { it.copy(fiioDapCapabilities = fiioCaps) }
+            if (fiioCaps.isFiioPlayer) {
+                DiagnosticLogger.log(
+                    "FIIO",
+                    "Detected FiiO DAP: dsdNative=${fiioCaps.dsdNativeSupported} maxDsd=${fiioCaps.maxDsdRate} maxPcm=${fiioCaps.maxPcmSampleRate} fmt=${fiioCaps.audioTrackDsdFormat}"
+                )
+            }
             UsbAudioManager.register(appContext!!) { refreshUsbState() }
             refreshUsbState()
             startTelemetryLoop()
@@ -2579,8 +2617,31 @@ object AudioPlaybackEngine {
                 }
             }
 
+            val fiioCaps = FiioDapSupport.detect()
+            _uiState.update { it.copy(fiioDapCapabilities = fiioCaps) }
+            sb.appendLine("\n[FiiO DAP Native DSD Protocol]")
+            sb.append(fiioCaps.diagnosticSummary())
+            if (fiioCaps.dsdNativeSupported) {
+                val testRates = listOf(64, 128, 256).filter { it <= fiioCaps.maxDsdRate }
+                for (dsdMult in testRates) {
+                    val sr = FiioDapSupport.audioTrackSampleRateForDsd(dsdMult) ?: continue
+                    val probeRes = probeFiioDsdTrack(attrs, sr, fiioCaps.audioTrackDsdFormat)
+                    sb.appendLine("  Probe DSD$dsdMult (${sr}Hz fmt=${fiioCaps.audioTrackDsdFormat}): $probeRes")
+                }
+            }
+
             sb.appendLine("\n[Java AudioTrack Direct Probe]")
-            for (r in listOf(176400, 192000, 352800, 384000)) {
+            val probeRates = buildList {
+                add(176400)
+                add(192000)
+                add(352800)
+                add(384000)
+                if (fiioCaps.maxPcmSampleRate >= 768000) {
+                    add(705600)
+                    add(768000)
+                }
+            }
+            for (r in probeRates) {
                 val enc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) AudioFormat.ENCODING_PCM_32BIT else AudioFormat.ENCODING_PCM_FLOAT
                 val res = probeJavaTrack(attrs, r, enc)
                 sb.appendLine("  ${r}Hz (${encodingName(enc)}): $res")
@@ -2619,6 +2680,38 @@ object AudioPlaybackEngine {
                         else -> 4
                     }
                     val silence = ByteArray(64 * bytesPerFrame)
+                    writeRes = sink.write(silence, 0, silence.size)
+                    routed = sink.routedDeviceSummary()
+                } catch (e: Throwable) {
+                    writeRes = -999
+                    routed = "err:${e.message}"
+                } finally {
+                    sink.close()
+                }
+                if (writeRes > 0) {
+                    "OK (actual=${actual}Hz, write=${writeRes}B, routed=$routed)"
+                } else {
+                    "WRITE_FAILED (actual=${actual}Hz, write=$writeRes, routed=$routed)"
+                }
+            } else {
+                "FAILED"
+            }
+        } catch (e: Throwable) {
+            "ERR: ${e.message}"
+        }
+    }
+
+    private fun probeFiioDsdTrack(attrs: AudioAttributes, rate: Int, fiioFormat: Int): String {
+        return try {
+            val t = tryCreateFiioDsdAudioTrack(attrs, rate, fiioFormat)
+            if (t != null) {
+                val actual = t.sampleRate
+                val sink = AudioTrackSink(t, isFiioDsd = true, fiioSampleRate = actual)
+                var writeRes = 0
+                var routed = "-"
+                try {
+                    t.play()
+                    val silence = ByteArray(64 * FiioDapSupport.BYTES_PER_FRAME) { FiioDapSupport.DSD_SILENCE_BYTE }
                     writeRes = sink.write(silence, 0, silence.size)
                     routed = sink.routedDeviceSummary()
                 } catch (e: Throwable) {
@@ -3388,15 +3481,34 @@ object AudioPlaybackEngine {
     private fun preflightDsdError(ctx: Context): String? {
         val cfg = _settings.value
         if (cfg.outputMode == OutputMode.PCM) return null
+        val wantNativeDsd = cfg.outputMode in setOf(
+            OutputMode.NATIVE_DSD64, OutputMode.NATIVE_DSD128, OutputMode.NATIVE_DSD256
+        )
+        val dac = if (cfg.useDirectUsbDriver) UsbAudioManager.findAudioDac(ctx) else null
+        if (dac != null) {
+            if (!dac.hasPermission) {
+                return "USB DAC (${dac.displayName}) の直接アクセス権限が未許可です（許可するか、出力モードを PCM に変更してください）"
+            }
+            return null
+        }
+
+        // No external Direct USB DAC active: check FiiO DAP internal Native DSD protocol
+        val fiioCaps = _uiState.value.fiioDapCapabilities
+        if (fiioCaps.dsdNativeSupported) {
+            if (wantNativeDsd) {
+                val reqDsd = FiioDapSupport.dsdRateForMode(cfg.outputMode) ?: 64
+                if (reqDsd <= fiioCaps.maxDsdRate) {
+                    return null
+                }
+                return "この FiiO 端末は最大 DSD${fiioCaps.maxDsdRate} Native まで対応しています（出力モードを DSD${fiioCaps.maxDsdRate} 以下に変更してください）"
+            }
+            return "FiiO 内蔵 DAC で DSD 再生するには Native DSD モードを選択してください（DoP は USB DAC 専用です）"
+        }
+
         if (!cfg.useDirectUsbDriver) {
             return "DSD / DoP 再生は「独自 UAC2 USB ドライバ」が有効な対応 USB DAC でのみ再生できます（本体スピーカー再生時は PCM へ変更してください）"
         }
-        val dac = UsbAudioManager.findAudioDac(ctx)
-            ?: return "DSD / DoP モードは本体スピーカーでは再生できません（対応 USB DAC を接続するか、出力モードを PCM に変更してください）"
-        if (!dac.hasPermission) {
-            return "USB DAC (${dac.displayName}) の直接アクセス権限が未許可です（許可するか、出力モードを PCM に変更してください）"
-        }
-        return null
+        return "DSD / DoP モードは本体スピーカーでは再生できません（対応 USB DAC を接続するか、出力モードを PCM に変更してください）"
     }
 
     fun clearErrorMessage() {
@@ -3657,7 +3769,15 @@ object AudioPlaybackEngine {
     private fun setPausedState(nextPaused: Boolean) {
         pausedFlag.set(nextPaused)
         try {
-            if (nextPaused) activeSink?.pause() else activeSink?.resume()
+            if (nextPaused) {
+                activeSink?.pause()
+            } else {
+                val curSink = activeSink
+                if (curSink is AudioTrackSink && curSink.isFiioDsd && nativeHandle != 0L) {
+                    AurallisNative.nativeFadeIn(nativeHandle, 0.045)
+                }
+                curSink?.resume()
+            }
         } catch (_: Throwable) {}
         _uiState.update { it.copy(isPaused = nextPaused) }
         appContext?.let { updateServiceNotification(it) }
@@ -3747,14 +3867,16 @@ object AudioPlaybackEngine {
         val wasPaused = pausedFlag.get()
         stopRequested.set(true)
         activeSessionStop.get().set(true)
-        // Do NOT hard-pause/flush DirectUsbSink before playbackLoop runs its clean 30ms fade-out + silence tail!
-        if (activeSink !is DirectUsbSink) {
+        val curSink = activeSink
+        val isSmoothFadeSink = curSink is DirectUsbSink || (curSink is AudioTrackSink && curSink.isFiioDsd)
+        // Do NOT hard-pause/flush DirectUsbSink or FiiO Native DSD AudioTrack before playbackLoop runs its clean 30ms fade-out + silence tail!
+        if (!isSmoothFadeSink) {
             pausedFlag.set(false)
-            try { activeSink?.pause() } catch (_: Throwable) {}
-            try { activeSink?.flush() } catch (_: Throwable) {}
+            try { curSink?.pause() } catch (_: Throwable) {}
+            try { curSink?.flush() } catch (_: Throwable) {}
         } else if (wasPaused) {
-            // Wake write() immediately if paused mid-write; keep paused_=true on USB driver so it skips ring drain
-            try { activeSink?.abortWrite() } catch (_: Throwable) {}
+            // Wake write() immediately if paused mid-write; keep paused state so it skips drain cleanly
+            try { curSink?.abortWrite() } catch (_: Throwable) {}
         }
         playThread?.let { t ->
             if (t !== Thread.currentThread()) {
@@ -3817,7 +3939,8 @@ object AudioPlaybackEngine {
         val vidPid: String? = null,
         val altSetting: Int = 0,
         val dsdBaseFamily: DsdBaseFamily = DsdBaseFamily.AUTO,
-        val usbOverride: UsbManualOverride = UsbManualOverride()
+        val usbOverride: UsbManualOverride = UsbManualOverride(),
+        val isFiioNativeDsd: Boolean = false
     )
 
     private fun openBestAudioTrack(
@@ -3852,24 +3975,34 @@ object AudioPlaybackEngine {
             wantDop = wantDop
         )
 
+        val fiioCaps = _uiState.value.fiioDapCapabilities
+        val useFiioNativeDsd = wantNativeDsd &&
+            fiioCaps.dsdNativeSupported &&
+            (!cfg.useDirectUsbDriver || dacCandidate == null)
+        val fiioRequestedDsdMult = if (useFiioNativeDsd) FiioDapSupport.dsdRateForMode(cfg.outputMode) else null
+        val fiioRequestedRate = fiioRequestedDsdMult?.let { FiioDapSupport.audioTrackSampleRateForDsd(it) }
+
         val dsdRateMult = if (usbPolicy.dsdPacking == DsdPackingMode.DSD_U16_LE) 2 else 1
-        val requestedRate = when (cfg.outputMode) {
-            OutputMode.DOP_DSD64 -> dsdBaseRate * 4
-            OutputMode.DOP_DSD128 -> dsdBaseRate * 8
-            OutputMode.DOP_DSD256 -> dsdBaseRate * 16
-            OutputMode.NATIVE_DSD64 -> dsdBaseRate * 2 * dsdRateMult
-            OutputMode.NATIVE_DSD128 -> dsdBaseRate * 4 * dsdRateMult
-            OutputMode.NATIVE_DSD256 -> dsdBaseRate * 8 * dsdRateMult
-            OutputMode.PCM -> if (cfg.targetRateMode == TargetRateMode.NATIVE) inputRate else pcmBaseRate * cfg.targetRateMode.mult
+        val requestedRate = when {
+            fiioRequestedRate != null -> fiioRequestedRate
+            cfg.outputMode == OutputMode.DOP_DSD64 -> dsdBaseRate * 4
+            cfg.outputMode == OutputMode.DOP_DSD128 -> dsdBaseRate * 8
+            cfg.outputMode == OutputMode.DOP_DSD256 -> dsdBaseRate * 16
+            cfg.outputMode == OutputMode.NATIVE_DSD64 -> dsdBaseRate * 2 * dsdRateMult
+            cfg.outputMode == OutputMode.NATIVE_DSD128 -> dsdBaseRate * 4 * dsdRateMult
+            cfg.outputMode == OutputMode.NATIVE_DSD256 -> dsdBaseRate * 8 * dsdRateMult
+            else -> if (cfg.targetRateMode == TargetRateMode.NATIVE) inputRate else pcmBaseRate * cfg.targetRateMode.mult
         }.coerceIn(44100, 768000)
 
         var uac2Error: String? = null
+        var fiioError: String? = null
 
-        // Seamless USB Handover: reuse parked Direct USB stream ONLY if device, mode, rate,
-        // DSD family, and USB manual override all match identically (prevents stale transfer specs!).
+        // Seamless Handover: reuse parked Direct USB stream OR FiiO Native DSD AudioTrack ONLY if
+        // device, mode, rate, DSD family, and USB manual override all match identically!
         val parked = parkedUsbOutput.getAndSet(null)
         if (parked != null) {
-            if (cfg.useDirectUsbDriver &&
+            val canReuseUsb = cfg.useDirectUsbDriver &&
+                !useFiioNativeDsd &&
                 parked.sink is DirectUsbSink &&
                 parked.vidPid == dacCandidate?.vidPid &&
                 parked.effectiveMode == cfg.outputMode &&
@@ -3877,17 +4010,22 @@ object AudioPlaybackEngine {
                 parked.dsdBaseFamily == cfg.dsdBaseFamily &&
                 parked.usbOverride == cfg.usbOverride &&
                 parked.sink.isAlive()
-            ) {
+            val canReuseFiioDsd = useFiioNativeDsd &&
+                parked.isFiioNativeDsd &&
+                parked.effectiveMode == cfg.outputMode &&
+                parked.actualRate == requestedRate &&
+                parked.sink.isAlive()
+            if (canReuseUsb || canReuseFiioDsd) {
                 parked.sink.clearWriteAbort()
                 parked.sink.setBackgroundMode(!appInForeground.get())
-                Log.i(TAG, "Reusing live Direct UAC2 stream seamlessly: mode=${parked.effectiveMode} rate=${parked.actualRate} alt=${parked.altSetting}")
+                Log.i(TAG, "Reusing live ${parked.backendTag} stream seamlessly: mode=${parked.effectiveMode} rate=${parked.actualRate}")
                 return parked
             } else {
-                // Rate, mode, or USB override changed: close parked stream cleanly first!
+                // Rate, mode, or device changed: close parked stream cleanly first!
                 // When immediately reopening the same USB DAC, skip USBDEVFS_CONNECT so kernel snd-usb-audio
                 // does not race with our next nativeUsbOpen()!
                 try {
-                    if (cfg.useDirectUsbDriver && dacCandidate != null && dacCandidate.hasPermission) {
+                    if (parked.sink is DirectUsbSink && cfg.useDirectUsbDriver && dacCandidate != null && dacCandidate.hasPermission) {
                         parked.sink.closeForSwitch()
                     } else {
                         parked.sink.close()
@@ -3979,10 +4117,44 @@ object AudioPlaybackEngine {
             }
         }
 
+        // 1.5 Priority 2: FiiO DAP Internal Native DSD Protocol (AudioTrack format 254 on A12+, 21 on A<12)
+        if (useFiioNativeDsd && fiioRequestedDsdMult != null && fiioRequestedRate != null) {
+            if (fiioRequestedDsdMult > fiioCaps.maxDsdRate) {
+                fiioError = "この FiiO 端末は最大 DSD${fiioCaps.maxDsdRate} Native まで対応しています（現在: DSD$fiioRequestedDsdMult）"
+            } else {
+                val fiioFmt = fiioCaps.audioTrackDsdFormat
+                val fiioTrack = tryCreateFiioDsdAudioTrack(attrs, fiioRequestedRate, fiioFmt)
+                if (fiioTrack != null) {
+                    val actualRate = fiioTrack.sampleRate
+                    DiagnosticLogger.log(
+                        "FIIO",
+                        "Opened FiiO Native DSD AudioTrack: DSD$fiioRequestedDsdMult rate=${actualRate}Hz fmt=$fiioFmt"
+                    )
+                    return OpenedOutput(
+                        sink = AudioTrackSink(fiioTrack, isFiioDsd = true, fiioSampleRate = actualRate),
+                        actualRate = actualRate,
+                        nativeFormatCode = AurallisNative.FMT_FIIO_DSD_NATIVE,
+                        encodingLabel = "FiiO DSD(fmt=$fiioFmt)",
+                        bitPerfect = true,
+                        backendTag = "FiiO-DSD",
+                        effectiveMode = cfg.outputMode,
+                        dsdBaseFamily = DsdBaseFamily.FIXED_44K,
+                        isFiioNativeDsd = true
+                    )
+                } else {
+                    fiioError = "FiiO Native DSD AudioTrack 作成失敗 (DSD$fiioRequestedDsdMult / ${fiioRequestedRate}Hz / fmt=$fiioFmt)"
+                    DiagnosticLogger.log("FIIO", fiioError)
+                }
+            }
+        }
+
         // Strict NO-FALLBACK rule for Native DSD / DoP modes:
-        // If DSD or DoP cannot open on Direct UAC2 USB, STOP playback cleanly and inform the user (never fall back to PCM!).
+        // If DSD or DoP cannot open on Direct UAC2 USB or FiiO Native DSD, STOP playback cleanly and inform the user (never fall back to PCM!).
         if (wantNativeDsd || wantDop) {
             val reason = when {
+                fiioError != null -> "FiiO Native DSD エラー: $fiioError"
+                fiioCaps.dsdNativeSupported && wantDop && (!cfg.useDirectUsbDriver || dacCandidate == null) ->
+                    "FiiO 内蔵 DAC で DSD 再生するには Native DSD モードを選択してください（DoP は USB DAC 専用です）"
                 !cfg.useDirectUsbDriver -> "DSD / DoP 再生には「独自 UAC2 USB ドライバ」を有効にする必要があります"
                 dacCandidate == null -> "DSD / DoP 再生には対応 USB DAC の接続が必要です"
                 uac2Error != null -> "DSD / DoP 出力エラー: $uac2Error"
@@ -3992,7 +4164,7 @@ object AudioPlaybackEngine {
             throw IllegalStateException(reason)
         }
 
-        // Standard Android AudioTrack path (max 192 kHz PCM; NEVER falls back to AAudio 48 kHz mixer!)
+        // Standard Android AudioTrack path (max 192 kHz PCM, or up to FiiO's advertised maxPcmSampleRate up to 768 kHz!)
         val effectiveModeForAudioTrack = OutputMode.PCM
         if (uac2Error != null) {
             _uiState.update { it.copy(errorMessage = "UAC2 USB: $uac2Error（標準 PCM 出力へ切替）") }
@@ -4002,10 +4174,27 @@ object AudioPlaybackEngine {
             }
         }
 
-        val cappedRate = requestedRate.coerceAtMost(192000)
+        val maxAudioTrackPcmRate = max(192000, fiioCaps.maxPcmSampleRate.coerceIn(0, 768000))
+        val cappedRate = requestedRate.coerceAtMost(maxAudioTrackPcmRate)
         val candidateRates = buildList {
             add(cappedRate)
-            val ladder = listOf(pcmBaseRate * 4, pcmBaseRate * 2, pcmBaseRate, 192000, 96000, 48000, 44100)
+            val ladder = buildList {
+                if (maxAudioTrackPcmRate >= 705600) {
+                    add(pcmBaseRate * 16)
+                    add(768000)
+                }
+                if (maxAudioTrackPcmRate >= 352800) {
+                    add(pcmBaseRate * 8)
+                    add(384000)
+                }
+                add(pcmBaseRate * 4)
+                add(pcmBaseRate * 2)
+                add(pcmBaseRate)
+                add(192000)
+                add(96000)
+                add(48000)
+                add(44100)
+            }
             for (r in ladder) if (r !in this && r <= cappedRate) add(r)
             if (48000 !in this) add(48000)
         }
@@ -4153,6 +4342,71 @@ object AudioPlaybackEngine {
         }
     }
 
+    /**
+     * Creates an AudioTrack configured for FiiO's third-party DSD Native protocol
+     * (format 254 on Android 12+, format 21 on Android <12; sample rate 88.2/176.4/352.8 kHz; 8 bytes/frame).
+     * Tries modern AudioTrack.Builder first, then falls back to legacy AudioTrack constructor for older FiiO ROMs.
+     */
+    private fun tryCreateFiioDsdAudioTrack(
+        attrs: AudioAttributes,
+        sampleRate: Int,
+        fiioEncoding: Int
+    ): AudioTrack? {
+        val bytesPerFrame = FiioDapSupport.BYTES_PER_FRAME
+        val minBuf = try {
+            AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_STEREO, fiioEncoding).coerceAtLeast(0)
+        } catch (_: Throwable) {
+            0
+        }
+        val rawBuf = max(minBuf * 3, (sampleRate / 4) * bytesPerFrame)
+        val targetBuf = ((rawBuf + bytesPerFrame - 1) / bytesPerFrame) * bytesPerFrame
+
+        // Attempt 1: Modern AudioTrack.Builder
+        try {
+            val format = AudioFormat.Builder()
+                .setSampleRate(sampleRate)
+                .setEncoding(fiioEncoding)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                .build()
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(targetBuf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            if (track.state == AudioTrack.STATE_INITIALIZED) {
+                try { track.setVolume(1.0f) } catch (_: Throwable) {}
+                return track
+            }
+            track.release()
+        } catch (t: Throwable) {
+            DiagnosticLogger.log("FIIO", "AudioTrack.Builder(fmt=$fiioEncoding, rate=$sampleRate) failed: ${t.message}")
+        }
+
+        // Attempt 2: Legacy AudioTrack constructor fallback (for pre-Android 12 or customized FiiO frameworks)
+        return try {
+            @Suppress("DEPRECATION")
+            val track = AudioTrack(
+                AudioManager.STREAM_MUSIC,
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_STEREO,
+                fiioEncoding,
+                targetBuf,
+                AudioTrack.MODE_STREAM
+            )
+            if (track.state == AudioTrack.STATE_INITIALIZED) {
+                try { track.setVolume(1.0f) } catch (_: Throwable) {}
+                track
+            } else {
+                track.release()
+                null
+            }
+        } catch (t: Throwable) {
+            DiagnosticLogger.log("FIIO", "Legacy AudioTrack(fmt=$fiioEncoding, rate=$sampleRate) failed: ${t.message}")
+            null
+        }
+    }
+
     private fun mapEncodingToNative(encoding: Int): Int = when (encoding) {
         AudioFormat.ENCODING_PCM_32BIT -> AurallisNative.FMT_PCM_32BIT
         AudioFormat.ENCODING_PCM_24BIT_PACKED -> AurallisNative.FMT_PCM_24BIT_PACKED
@@ -4221,13 +4475,19 @@ object AudioPlaybackEngine {
             out.sink.setBackgroundMode(!appInForeground.get())
 
             // Push Pre-DSP config BEFORE nativeConfigure so Per-Track constant gain initializes cleanly at sample 0!
+            // FiiO internal Native DSD strictly uses 44.1 kHz family rates (88.2 / 176.4 / 352.8 kHz).
+            val effectiveDsdFamilyCode = if (out.isFiioNativeDsd) {
+                DsdBaseFamily.FIXED_44K.code
+            } else {
+                cfg.dsdBaseFamily.code
+            }
             pushLivePreDsp(cfg.preDsp)
             val actualOutRate = AurallisNative.nativeConfigure(
                 nativeHandle,
                 info.sampleRate,
                 out.effectiveMode.id,
                 out.actualRate,
-                cfg.dsdBaseFamily.code,
+                effectiveDsdFamilyCode,
                 cfg.filterName,
                 cfg.modulatorName,
                 cfg.pcmShaperName,
@@ -4619,7 +4879,8 @@ object AudioPlaybackEngine {
                                 "AUDIO",
                                 "AudioTrack write error=$written rate=${out.actualRate}Hz enc=${out.encodingLabel} routed=${errSink.routedDeviceSummary()}"
                             )
-                            if (audioTrackRecoveryAttempts < 1) {
+                            // Never fall back to PCM when running FiiO Native DSD (strict NO-FALLBACK safety rule!)
+                            if (!out.isFiioNativeDsd && audioTrackRecoveryAttempts < 1) {
                                 audioTrackRecoveryAttempts++
                                 // Safe one-shot recovery to 48 kHz 16-bit PCM if HAL rejects Float32/32-bit or stalls after update/route change
                                 val fallbackAttrs = AudioAttributes.Builder()
@@ -4767,13 +5028,14 @@ object AudioPlaybackEngine {
             val autoNextIdx = if (completedNormally && !isStopped() && upnpMeta == null) {
                 pickNextTrackIndex(liveTrackIdx, autoAdvance = true)
             } else null
-            val willHandoverUsb = (keepUsbOpenForSwitch.get() || autoNextIdx != null) &&
+            val willHandoverOutput = (keepUsbOpenForSwitch.get() || autoNextIdx != null) &&
                 !safetyTripped &&
-                out.sink is DirectUsbSink &&
+                (out.sink is DirectUsbSink || out.isFiioNativeDsd) &&
                 out.sink.isAlive()
 
             if ((isStopped() || safetyTripped || completedNormally) && !pausedFlag.get() &&
-                out.sink is DirectUsbSink && (out.effectiveMode != OutputMode.PCM || willHandoverUsb)
+                (out.sink is DirectUsbSink || out.isFiioNativeDsd) &&
+                (out.effectiveMode != OutputMode.PCM || willHandoverOutput)
             ) {
                 try {
                     AurallisNative.nativeFadeOut(nativeHandle, 0.030)
@@ -4793,11 +5055,15 @@ object AudioPlaybackEngine {
                         val bs = AurallisNative.nativeProcessFloat(nativeHandle, inFloats, chunkFrames, outBytes, out.nativeFormatCode)
                         if (bs > 0) out.sink.write(outBytes, 0, bs)
                     }
+                    if (out.isFiioNativeDsd && !willHandoverOutput && out.sink is AudioTrackSink) {
+                        // Append ~60 ms of neutral 0x69 DSD silence tail before closing FiiO DSD AudioTrack
+                        (out.sink as AudioTrackSink).writeFiioDsdSilence(60)
+                    }
                 } catch (_: Throwable) {}
             }
 
-            if (willHandoverUsb) {
-                // Drain old track's fade-out + silence flush to pure 0x69/0x00 silence WITHOUT closing USB!
+            if (willHandoverOutput) {
+                // Drain old track's fade-out + silence flush to pure 0x69/0x00 silence WITHOUT closing DAC stream!
                 out.sink.drainToSilence(1000)
                 parkedUsbOutput.getAndSet(out)?.let { parkedOld ->
                     try { parkedOld.sink.close() } catch (_: Throwable) {}

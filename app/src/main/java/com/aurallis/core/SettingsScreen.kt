@@ -468,8 +468,8 @@ fun AurallisNavigationDrawer(
                 DrawerDeckItem(
                     iconKind = "dac",
                     label = "出力先",
-                    badgeText = uiState.usbDacName ?: "内蔵出力",
-                    badgeAccent = if (usbReady) AurallisColors.Emerald else AurallisColors.TextMuted,
+                    badgeText = uiState.usbDacName ?: if (uiState.fiioDapCapabilities.dsdNativeSupported) "FiiO DSD" else "内蔵出力",
+                    badgeAccent = if (usbReady || (uiState.usbDacName == null && uiState.fiioDapCapabilities.dsdNativeSupported)) AurallisColors.Emerald else AurallisColors.TextMuted,
                     compact = true,
                     onClick = { onOpenSettings(SettingsPage.USB_DAC) }
                 )
@@ -758,11 +758,13 @@ private fun SettingsRootList(
 
     val usbConnected = uiState.usbDacName != null
     val usbPermOk = usbConnected && uiState.usbPermissionGranted
-    val dacTitle = uiState.usbDacName ?: "内蔵オーディオ出力"
+    val fiioCaps = uiState.fiioDapCapabilities
+    val dacTitle = uiState.usbDacName ?: if (fiioCaps.isFiioPlayer) fiioCaps.deviceDisplayLabel() else "内蔵オーディオ出力"
     val dacSummary = when {
         usbConnected && !uiState.usbPermissionGranted -> "USB DAC 検出 • アクセス許可が必要"
         usbPermOk && settings.useDirectUsbDriver -> "USB 直接出力 • ${settings.usbOverride.summaryText()}"
         usbConnected -> "標準 AudioTrack 出力"
+        fiioCaps.dsdNativeSupported -> "FiiO Native DSD 対応 (最大 DSD${fiioCaps.effectiveMaxAppDsdRate})"
         else -> if (settings.useDirectUsbDriver) "USB DAC 未接続 • 独自ドライバ待機中" else "標準 AudioTrack 出力"
     }
 
@@ -1370,6 +1372,24 @@ private fun SettingsUsbDacPage(
                     onClick = { AudioPlaybackEngine.requestUsbPermission(context) },
                     colors = ButtonDefaults.buttonColors(containerColor = AurallisColors.Amber, contentColor = AurallisColors.BgChassis)
                 ) { Text("USB 直接アクセスを許可", fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+            }
+            if (uiState.fiioDapCapabilities.isFiioPlayer) {
+                val fc = uiState.fiioDapCapabilities
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = fc.deviceDisplayLabel(),
+                    color = if (fc.dsdNativeSupported) AurallisColors.Emerald else AurallisColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (fc.dsdNativeSupported) {
+                    Text(
+                        text = "FiiO Native DSD プロトコル検出済み (AudioTrack fmt=${fc.audioTrackDsdFormat} / 端末上限 DSD${fc.maxDsdRate})",
+                        color = AurallisColors.TextSecondary,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
         }
 

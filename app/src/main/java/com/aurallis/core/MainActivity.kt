@@ -878,14 +878,21 @@ private fun HomeControlTab(
     }
 
     val usbReady = uiState.usbDacName != null && uiState.usbPermissionGranted
-    val plannedOutput = remember(settings.outputMode, settings.targetRateMode, settings.dsdBaseFamily) {
+    val fiioCaps = uiState.fiioDapCapabilities
+    val fiioActiveTarget = fiioCaps.isFiioPlayer && (uiState.usbDacName == null || !settings.useDirectUsbDriver)
+    val fiioNativeDsdTarget = fiioActiveTarget && fiioCaps.dsdNativeSupported
+    val plannedOutput = remember(settings.outputMode, settings.targetRateMode, settings.dsdBaseFamily, fiioNativeDsdTarget) {
         if (settings.outputMode == OutputMode.PCM) {
             "PCM ${settings.targetRateMode.label.substringBefore(" [").substringBefore(" ★")}"
         } else {
-            val fam = when (settings.dsdBaseFamily) {
-                DsdBaseFamily.FIXED_44K -> "44.1kHz系"
-                DsdBaseFamily.FIXED_48K -> "48kHz系"
-                DsdBaseFamily.AUTO -> "系統自動"
+            val fam = if (fiioNativeDsdTarget && FiioDapSupport.dsdRateForMode(settings.outputMode) != null) {
+                "44.1kHz系 / FiiO"
+            } else {
+                when (settings.dsdBaseFamily) {
+                    DsdBaseFamily.FIXED_44K -> "44.1kHz系"
+                    DsdBaseFamily.FIXED_48K -> "48kHz系"
+                    DsdBaseFamily.AUTO -> "系統自動"
+                }
             }
             "${settings.outputMode.label.substringBefore(" [")} ($fam)"
         }
@@ -979,15 +986,18 @@ private fun HomeControlTab(
                         letterSpacing = 0.5.sp
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val isFiioDsdPlaying = uiState.isPlaying && uiState.outputInfo.contains("[FiiO-DSD]")
                         val routeLabel = when {
+                            isFiioDsdPlaying -> "FiiO DSD"
                             uiState.isPlaying && uiState.bitPerfectActive -> "USB 直接"
                             uiState.isPlaying -> "標準出力"
                             usbReady -> "USB 待機"
+                            fiioNativeDsdTarget -> "FiiO DSD 待機"
                             else -> "停止中"
                         }
                         val routeColor = when {
-                            uiState.isPlaying && uiState.bitPerfectActive -> AurallisColors.Emerald
-                            usbReady -> AurallisColors.Emerald.copy(alpha = 0.85f)
+                            isFiioDsdPlaying || (uiState.isPlaying && uiState.bitPerfectActive) -> AurallisColors.Emerald
+                            usbReady || fiioNativeDsdTarget -> AurallisColors.Emerald.copy(alpha = 0.85f)
                             uiState.isPlaying -> AurallisColors.GoldBright
                             else -> AurallisColors.TextMuted
                         }
@@ -1017,7 +1027,7 @@ private fun HomeControlTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = uiState.usbDacName ?: "本体・標準オーディオ出力",
+                        text = uiState.usbDacName ?: fiioCaps.deviceDisplayLabel(),
                         color = AurallisColors.TextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1309,23 +1319,54 @@ private fun HomeControlTab(
                                     },
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
+                                    val formatModeLabel: (OutputMode) -> String = { mode ->
+                                        if (fiioNativeDsdTarget && FiioDapSupport.dsdRateForMode(mode) != null) {
+                                            val req = FiioDapSupport.dsdRateForMode(mode) ?: 64
+                                            if (req <= fiioCaps.maxDsdRate) {
+                                                "${mode.label.substringBefore(" [")} [FiiO Native]"
+                                            } else {
+                                                "${mode.label.substringBefore(" [")} [端末上限外]"
+                                            }
+                                        } else {
+                                            mode.label
+                                        }
+                                    }
                                     GoldDropdown(
                                         label = "出力モード",
-                                        selectedText = settings.outputMode.label,
-                                        options = OutputMode.entries.map { it to it.label },
+                                        selectedText = formatModeLabel(settings.outputMode),
+                                        options = OutputMode.entries.map { it to formatModeLabel(it) },
                                         onSelect = { mode -> AudioPlaybackEngine.updatePipelineSettings { it.copy(outputMode = mode) } },
                                         compact = true,
-                                        infoDescription = "PCM（標準的な多ビット出力）か、USB DAC 向けの DSD（DoP / Native DSD）出力を選びます。本体スピーカーや一般的な環境では PCM を推奨します。"
+                                        infoDescription = "PCM（標準的な多ビット出力）か、USB DAC / FiiO DAP 向けの DSD（DoP / Native DSD）出力を選びます。本体スピーカーや一般的な環境では PCM を推奨します。"
                                     )
                                     if (settings.outputMode != OutputMode.PCM) {
-                                        GoldDropdown(
-                                            label = "DSD ベースレート系統",
-                                            selectedText = settings.dsdBaseFamily.label,
-                                            options = DsdBaseFamily.entries.map { it to it.label },
-                                            onSelect = { fam -> AudioPlaybackEngine.updatePipelineSettings { it.copy(dsdBaseFamily = fam) } },
-                                            compact = true,
-                                            infoDescription = "DSD 出力時の基準クロック系統（44.1 kHz 系 / 48 kHz 系）を選びます。多くの USB DAC は「44.1 kHz 系固定」が最も互換性が高く低ノイズで安定します。"
-                                        )
+                                        if (fiioNativeDsdTarget && FiioDapSupport.dsdRateForMode(settings.outputMode) != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 2.dp)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(AurallisColors.EmeraldBg)
+                                                    .border(0.75.dp, AurallisColors.EmeraldBorder, RoundedCornerShape(7.dp))
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "FiiO 内蔵 Native DSD: 44.1 kHz 系（88.2 / 176.4 / 352.8 kHz）で出力されます",
+                                                    color = AurallisColors.Emerald,
+                                                    fontSize = 10.sp,
+                                                    lineHeight = 13.sp
+                                                )
+                                            }
+                                        } else {
+                                            GoldDropdown(
+                                                label = "DSD ベースレート系統",
+                                                selectedText = settings.dsdBaseFamily.label,
+                                                options = DsdBaseFamily.entries.map { it to it.label },
+                                                onSelect = { fam -> AudioPlaybackEngine.updatePipelineSettings { it.copy(dsdBaseFamily = fam) } },
+                                                compact = true,
+                                                infoDescription = "DSD 出力時の基準クロック系統（44.1 kHz 系 / 48 kHz 系）を選びます。多くの USB DAC は「44.1 kHz 系固定」が最も互換性が高く低ノイズで安定します。"
+                                            )
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()

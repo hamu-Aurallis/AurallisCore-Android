@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <fstream>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -302,13 +303,41 @@ struct AurallisEngine {
                 written_bytes = static_cast<int>(take_pairs * frame_bytes);
             }
         } else {
-            // Native UAC2 DSD packing with exact carryover:
+            // Native DSD packing with exact carryover:
             //   5 = DSD_U32_BE (4 bytes/ch, oldest byte first)
             //   6 = DSD_U32_LE (4 bytes/ch, 32-bit LE word: newest byte first)
             //   7 = DSD_U16_LE (2 bytes/ch, 16-bit LE word: newest byte first)
+            //   8 = FIIO_DSD_NATIVE (AudioTrack format 254/21, 8 bytes/frame:
+            //       16-bit L/R interleaved with high/low byte swapped per 16-bit word:
+            //       [L1, L0, R1, R0, L3, L2, R3, R2] @ 88.2/176.4/352.8 kHz)
             const auto dsd_bytes = converter->process(post_pre, 0.0);
             dsd_pending.insert(dsd_pending.end(), dsd_bytes.begin(), dsd_bytes.end());
-            if (out_format == 7) {
+            if (out_format == 8) {
+                const size_t avail_quads = dsd_pending.size() / 4;
+                const size_t max_quads = static_cast<size_t>(out_cap_bytes) / 8;
+                const size_t take_quads = std::min(avail_quads, max_quads);
+                if (take_quads > 0) {
+                    uint8_t* dst = out_bytes;
+                    for (size_t q = 0; q < take_quads; ++q) {
+                        const size_t base = 4 * q;
+                        // FiiO DSD Native Adaptation Guide (H8L8 swapped 16-bit L/R interleaved):
+                        // pDsd = [L0, L1, L2, L3, R0, R1, R2, R3] (MSB-first chronological order)
+                        // pDsdOutput[0]=pDsd[1], [1]=pDsd[0], [2]=pDsd[5], [3]=pDsd[4],
+                        // pDsdOutput[4]=pDsd[3], [5]=pDsd[2], [6]=pDsd[7], [7]=pDsd[6]
+                        dst[0] = dsd::reverse_bits(dsd_pending[base + 1].l);
+                        dst[1] = dsd::reverse_bits(dsd_pending[base + 0].l);
+                        dst[2] = dsd::reverse_bits(dsd_pending[base + 5 - 4].r);
+                        dst[3] = dsd::reverse_bits(dsd_pending[base + 4 - 4].r);
+                        dst[4] = dsd::reverse_bits(dsd_pending[base + 3].l);
+                        dst[5] = dsd::reverse_bits(dsd_pending[base + 2].l);
+                        dst[6] = dsd::reverse_bits(dsd_pending[base + 7 - 4].r);
+                        dst[7] = dsd::reverse_bits(dsd_pending[base + 6 - 4].r);
+                        dst += 8;
+                    }
+                    dsd_pending.erase(dsd_pending.begin(), dsd_pending.begin() + static_cast<std::ptrdiff_t>(take_quads * 4));
+                    written_bytes = static_cast<int>(take_quads * 8);
+                }
+            } else if (out_format == 7) {
                 const size_t avail_pairs = dsd_pending.size() / 2;
                 const size_t max_pairs = static_cast<size_t>(out_cap_bytes) / 4;
                 const size_t take_pairs = std::min(avail_pairs, max_pairs);
@@ -1178,6 +1207,16 @@ Java_com_aurallis_core_AurallisNative_nativeProbeAlsa(JNIEnv* env, jclass) {
         if (found == 0) oss << "  /dev/snd: no pcmC*p nodes visible\n";
     }
     return env->NewStringUTF(oss.str().c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_aurallis_core_AurallisNative_nativeGetSystemProperty(JNIEnv* env, jclass, jstring jkey) {
+    const std::string key = jstring_to_utf8(env, jkey);
+    if (key.empty()) return env->NewStringUTF("");
+    char value[PROP_VALUE_MAX] = {};
+    const int len = __system_property_get(key.c_str(), value);
+    if (len <= 0) return env->NewStringUTF("");
+    return env->NewStringUTF(value);
 }
 
 // ---- On-device ARM64 FP64 DSP Self-Test ----

@@ -2,7 +2,7 @@
 
 **[日本語 (Japanese)](README.md)** | **English**
 
-[![Version](https://img.shields.io/badge/release-v1.3.0-d4b06c?style=flat-square)](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/tag/v1.3.0)
+[![Version](https://img.shields.io/badge/release-v1.3.1-d4b06c?style=flat-square)](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/tag/v1.3.1)
 [![Platform](https://img.shields.io/badge/platform-Android%209.0%2B%20arm64--v8a-1b2434?style=flat-square)](#system-requirements)
 [![License](https://img.shields.io/badge/license-GPLv3-34d399?style=flat-square)](LICENSE)
 [![Precision](https://img.shields.io/badge/DSP-64--bit%20FP64-7ab2f5?style=flat-square)](#key-features)
@@ -12,9 +12,9 @@
 
 **Aurallis Core for Android** brings the end-to-end 64-bit floating-point (`FP64`) upsampling, real-time DSD modulation, **Aurallis Organic Engine** analog output-stage modeling, 12-band parametric EQ, and ITU-R BS.1770-4 Loudness Normalization of the Windows [Aurallis Core](https://github.com/hamu-Aurallis/AurallisCore) engine to Android (`arm64-v8a` / Android 9.0+ / 16 KB page-size ready), paired with a custom C++20 UAC2 USB audio driver that completely bypasses the Android OS mixer, a lightweight UPnP AV Renderer, and a full-featured local + SMB2/SMB3 NAS music player.
 
-> **Latest Stable Release**: **`v1.3.0`** ([Download APK from Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest))
+> **Latest Stable Release**: **`v1.3.1`** ([Download APK from Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest))
 >
-> `v1.3.0` introduces the new **`HOME` discovery hub** (with a streamlined **`HOME` / `CORE` / `PLAYER`** 3-tab navigation), **Synced Lyrics** (local `.lrc` & embedded lyrics first, plus online auto-fetch with tap-to-seek), a redesigned **Now Playing** screen with blurred artwork backdrops, luminous seek bar, and **swipe-to-Queue editing**, native **`.dff` (DSDIFF)** playback with green **`DSD`** badges, full **CUE sheet** support, fast **SMB/local embedded tag reading & metadata editing**, a slim **folder hierarchy filter bar**, and built-in **`ⓘ` info popups** for audiophile DSP controls.
+> `v1.3.1` adds official **FiiO HiFi Player Third-Party Native DSD Protocol** support — automatically detecting FiiO DAPs to stream **Native DSD64 / DSD128 / DSD256** (88.2 / 176.4 / 352.8 kHz; `AudioTrack` format `254` on Android 12+ and `21` on Android <12) and high-rate internal PCM up to **384 / 768 kHz** directly through FiiO's internal DAC, alongside all `v1.3.0` features including the **`HOME` hub**, **Synced Lyrics**, **Swipe-to-Queue**, **`.dff` (DSDIFF) & CUE sheets**, **metadata editing**, **folder filter bar**, and **`ⓘ` info popups**.
 
 ---
 
@@ -68,8 +68,9 @@
   - Bypasses Android AudioFlinger completely for bit-exact asynchronous isochronous streaming to USB-C DACs up to **`PCM 768 kHz`**, **`DoP DSD256`**, and **`Native DSD256`**.
   - **ALSA Quirks Compatibility Table + Manual USB Overrides** (AltSetting, DSD packing, DoP alignment, max rate) with strict no-fallback DSD/DoP safety guards.
   - **Cold App-Launch & Sleep Dropout Elimination**: Dedicated decode producer thread (`DecodeRingBuffer` 1000 ms), lock-free SPSC ring buffer (300 ms FG / 2500 ms BG), lightweight 48 kHz silent AudioFlinger keep-alive stream, one-tap **Battery Optimization Exemption** in Settings, PCM shallow-underrun recovery, 4.5 s xHCI stall watchdog, kernel driver re-attach on stop (`USBDEVFS_CONNECT`), Android ADPF (API 31+), 60-second live 1 Hz telemetry history, and `.txt` diagnostic log export/share.
-- **Android DAP Internal DAC Support (Cayin N7, Sony NW-WM1AM2, etc.)**:
-  - Direct `AudioTrack` output up to `176.4 / 192 kHz` (250 ms resilient buffer) passing cleanly through Android DAP DTA (with Android 9–11 `Float32` write support and automatic stall recovery).
+- **Android DAP Internal DAC Support (FiiO DAPs, Cayin N7, Sony NW-WM1AM2, etc.)**:
+  - **FiiO HiFi Player Native DSD Protocol**: Automatically detects FiiO DAP capabilities via system properties to output **Native DSD64 / DSD128 / DSD256** (fixed 44.1 kHz clock family, `0x69` DSD silence pre-roll, clickless cosine fade-out & silence tail, seamless track handover) and high-rate internal PCM up to **384 / 768 kHz**.
+  - Standard Android DAPs use direct `AudioTrack` output up to `176.4 / 192 kHz` (250 ms resilient buffer) passing cleanly through DTA (with Android 9–11 `Float32` write support and automatic stall recovery).
 - **Lightweight UPnP AV Renderer**:
   - Stream hi-res audio from BubbleUPnP / mconnect (Qobuz, TIDAL, local servers) through an 8 MB RAM read-ahead cache into the full 64-bit DSP & Direct UAC2 output (mutually exclusive with the built-in player while active).
 
@@ -102,7 +103,7 @@
 
 ## Installation & Updates
 
-1. Download the latest `AurallisCore-Android-v1.3.0.apk` from **[Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest)** and install it on your Android device.
+1. Download the latest `AurallisCore-Android-v1.3.1.apk` from **[Releases](https://github.com/hamu-Aurallis/AurallisCore-Android/releases/latest)** and install it on your Android device.
 2. Aurallis Core checks GitHub Releases automatically on launch and notifies you when a new version is available (you can also update anytime from **`≡` → `アプリ情報・アップデート`** while preserving all library sources, playlists, PEQ presets, and DSP settings).
 
 > **Hearing Safety & Power Management Notice**
