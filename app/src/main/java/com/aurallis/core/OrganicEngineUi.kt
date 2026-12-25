@@ -139,7 +139,7 @@ fun AurallisOrganicEngineDeck(
             )
             Spacer(modifier = Modifier.width(6.dp))
             OrganicPillToggle(
-                label = if (org.enabled && org.voicing) "質感 ON" else "フラット",
+                label = if (org.enabled && org.voicing) tr("質感 ON", "Voicing ON") else tr("フラット", "Flat"),
                 checked = org.enabled && org.voicing,
                 enabled = org.enabled,
                 primaryAmber = false,
@@ -161,7 +161,10 @@ fun AurallisOrganicEngineDeck(
         if (org.enabled && lowRateBypass) {
             Spacer(modifier = Modifier.height(if (compact) 4.dp else 7.dp))
             Text(
-                text = "※ PCM 176.4 kHz 未満は自動バイパス（4x 以上または DSD 推奨）",
+                text = tr(
+                    "※ PCM 176.4 kHz 未満は自動バイパス（4x 以上または DSD 推奨）",
+                    "* Auto-bypassed below 176.4 kHz PCM (4x or DSD recommended)"
+                ),
                 color = AurallisColors.Amber.copy(alpha = 0.90f),
                 fontSize = if (compact) 10.sp else 10.5.sp,
                 lineHeight = 13.sp
@@ -216,7 +219,7 @@ fun AurallisOrganicEngineDeck(
                 val isClassA = org.topology == OrganicTopology.CLASS_A
                 OrganicPrecisionSlider(
                     title = if (isClassA) "BIAS" else "TUBE",
-                    subtitle = if (isClassA) "A級バイアス" else "艶・ドライブ",
+                    subtitle = if (isClassA) tr("A級バイアス", "Class-A Bias") else tr("艶・ドライブ", "Tube Drive"),
                     value = org.drive,
                     defaultValue = org.topology.recDrive,
                     sweetRange = org.topology.sweetDrive,
@@ -226,7 +229,7 @@ fun AurallisOrganicEngineDeck(
 
                 OrganicPrecisionSlider(
                     title = if (isClassA) "BODY" else "IRON",
-                    subtitle = if (isClassA) "低域密度" else "太さ・鉄芯",
+                    subtitle = if (isClassA) tr("低域密度", "Low-End Density") else tr("太さ・鉄芯", "Transformer Iron"),
                     value = org.iron,
                     defaultValue = org.topology.recIron,
                     sweetRange = org.topology.sweetIron,
@@ -236,7 +239,7 @@ fun AurallisOrganicEngineDeck(
 
                 OrganicPrecisionSlider(
                     title = "H2↔H3",
-                    subtitle = "倍音バランス",
+                    subtitle = tr("倍音バランス", "Harmonic Balance"),
                     value = org.harmonic,
                     defaultValue = org.topology.recHarmonic,
                     sweetRange = org.topology.sweetHarmonic,
@@ -246,7 +249,7 @@ fun AurallisOrganicEngineDeck(
 
                 if (!compact) {
                     Text(
-                        text = "左右ドラッグ調整 · %タップで推奨値",
+                        text = tr("左右ドラッグ調整 · %タップで推奨値", "Drag horizontally · Tap % for preset"),
                         color = AurallisColors.TextMuted,
                         fontSize = 9.5.sp,
                         textAlign = TextAlign.Center,

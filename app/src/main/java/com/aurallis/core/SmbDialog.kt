@@ -1,8 +1,10 @@
 package com.aurallis.core
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -22,8 +25,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,7 +89,7 @@ fun SmbLibraryDialog(
         availableShares = emptyList()
         showDirBrowser = false
         errorMsg = null
-        statusMsg = "「${cfg.displayTitle}」を編集中"
+        statusMsg = tr("「${cfg.displayTitle}」を編集中", "Editing \"${cfg.displayTitle}\"")
     }
 
     fun clearForm() {
@@ -126,7 +127,7 @@ fun SmbLibraryDialog(
     fun refreshBrowserDirs(targetSegs: List<String>) {
         val cfg = buildTempConfig()
         if (cfg.host.isBlank() || cfg.shareName.isBlank()) {
-            errorMsg = "先にホストと共有フォルダ名を指定してください"
+            errorMsg = tr("先にホストと共有フォルダ名を指定してください", "Enter a host and share name first")
             return
         }
         browsingDirs = true
@@ -143,7 +144,10 @@ fun SmbLibraryDialog(
                 browserDirs = dirs
                 showDirBrowser = true
             }.onFailure { err ->
-                errorMsg = "フォルダ一覧取得エラー: ${err.message ?: err.javaClass.simpleName}"
+                errorMsg = tr(
+                    "フォルダ一覧取得エラー: ${err.message ?: err.javaClass.simpleName}",
+                    "Failed to list folders: ${err.message ?: err.javaClass.simpleName}"
+                )
             }
         }
     }
@@ -159,30 +163,42 @@ fun SmbLibraryDialog(
         unfocusedLabelColor = AurallisColors.TextMuted
     )
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    // Full-screen Compose modal overlay with mathematically symmetric top/bottom spacing
+    // (avoids Android 15 Dialog window double-status-bar / bottom-shifted layout bugs)
+    BackHandler(enabled = true) { onDismiss() }
+
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val symmetricVerticalPad = maxOf(topInset, bottomInset) + 20.dp
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.56f))
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() }
+            ) { onDismiss() }
     ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 14.dp, vertical = 20.dp),
+                .padding(horizontal = 16.dp, vertical = symmetricVerticalPad),
             contentAlignment = Alignment.Center
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 540.dp)
-                    .heightIn(max = maxHeight)
+                    .heightIn(max = (maxHeight * 0.94f).coerceAtMost(720.dp))
                     .clip(RoundedCornerShape(16.dp))
                     .background(AurallisColors.BgHeader)
                     .border(1.dp, AurallisColors.BorderControl, RoundedCornerShape(16.dp))
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() }
+                    ) {}
                     .padding(16.dp)
             ) {
                 // Dialog header
@@ -196,13 +212,13 @@ fun SmbLibraryDialog(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "NAS / SMB 共有ライブラリ",
+                                text = tr("NAS / SMB 共有ライブラリ", "NAS / SMB Shared Library"),
                                 color = AurallisColors.GoldBright,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "SMB2 / SMB3 • 任意 IP 対応 • 8MB 先読みキャッシュ",
+                                text = tr("SMB2 / SMB3 • 任意 IP 対応 • 8MB 先読みキャッシュ", "SMB2 / SMB3 • Any IP supported • 8 MB read-ahead cache"),
                                 color = AurallisColors.TextMuted,
                                 fontSize = 10.sp
                             )
@@ -223,7 +239,7 @@ fun SmbLibraryDialog(
                 ) {
                     // 1. Saved SMB Servers (multiple simultaneous enabled shares supported)
                     if (uiState.smbServers.isNotEmpty()) {
-                        AurallisCard(title = "登録済み NAS / SMB サーバー（複数同時有効可）") {
+                        AurallisCard(title = tr("登録済み NAS / SMB サーバー（複数同時有効可）", "Saved NAS / SMB Servers (multiple active supported)")) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 uiState.smbServers.forEach { srv ->
                                     val isEnabled = srv.enabled
@@ -258,7 +274,7 @@ fun SmbLibraryDialog(
                                                     if (srv.port != 445) append(":${srv.port}")
                                                     append("/${srv.shareName}")
                                                     if (srv.subPath.isNotBlank()) append("/${srv.subPath}")
-                                                    append(if (srv.guest || srv.username.isBlank()) " (ゲスト)" else " (${srv.username})")
+                                                    append(if (srv.guest || srv.username.isBlank()) tr(" (ゲスト)", " (Guest)") else " (${srv.username})")
                                                 }
                                                 Text(
                                                     text = sub,
@@ -286,21 +302,21 @@ fun SmbLibraryDialog(
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                                 modifier = Modifier.height(30.dp)
                                             ) {
-                                                Text("再スキャン", color = AurallisColors.GoldBright, fontSize = 10.sp)
+                                                Text(tr("再スキャン", "Rescan"), color = AurallisColors.GoldBright, fontSize = 10.sp)
                                             }
                                             OutlinedButton(
                                                 onClick = { loadIntoForm(srv) },
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                                 modifier = Modifier.height(30.dp)
                                             ) {
-                                                Text("編集", color = AurallisColors.TextPrimary, fontSize = 10.sp)
+                                                Text(tr("編集", "Edit"), color = AurallisColors.TextPrimary, fontSize = 10.sp)
                                             }
                                             OutlinedButton(
                                                 onClick = { AudioPlaybackEngine.deleteSmbServer(srv.id) },
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                                 modifier = Modifier.height(30.dp)
                                             ) {
-                                                Text("登録解除", color = AurallisColors.DangerRed, fontSize = 10.sp)
+                                                Text(tr("登録解除", "Remove"), color = AurallisColors.DangerRed, fontSize = 10.sp)
                                             }
                                         }
                                     }
@@ -311,11 +327,11 @@ fun SmbLibraryDialog(
 
                     // 2. Add / Edit Server Card
                     AurallisCard(
-                        title = if (editingId.isBlank()) "新規 SMB サーバー追加" else "SMB サーバー設定を編集",
+                        title = if (editingId.isBlank()) tr("新規 SMB サーバー追加", "Add SMB Server") else tr("SMB サーバー設定を編集", "Edit SMB Server"),
                         trailing = if (editingId.isNotBlank()) {
                             {
                                 Text(
-                                    text = "新規作成へ",
+                                    text = tr("新規作成へ", "New Server"),
                                     color = AurallisColors.Gold,
                                     fontSize = 11.sp,
                                     modifier = Modifier.clickable { clearForm() }
@@ -329,7 +345,7 @@ fun SmbLibraryDialog(
                                 if (discovering) return@OutlinedButton
                                 discovering = true
                                 errorMsg = null
-                                statusMsg = "LAN 内の SMB サーバーを検索中..."
+                                statusMsg = tr("LAN 内の SMB サーバーを検索中...", "Scanning LAN for SMB servers...")
                                 discoveredHosts = emptyList()
                                 scope.launch {
                                     val found = withContext(Dispatchers.IO) {
@@ -340,9 +356,15 @@ fun SmbLibraryDialog(
                                     discoveredHosts = found
                                     discovering = false
                                     statusMsg = if (found.isEmpty()) {
-                                        "自動検出で見つかりませんでした（下の欄へ IP アドレスを直接入力できます）"
+                                        tr(
+                                            "自動検出で見つかりませんでした（下の欄へ IP アドレスを直接入力できます）",
+                                            "No servers found automatically (you can enter an IP address below)"
+                                        )
                                     } else {
-                                        "${found.size} 台の LAN サーバーを検出しました（タップで入力）"
+                                        tr(
+                                            "${found.size} 台の LAN サーバーを検出しました（タップで入力）",
+                                            "Found ${found.size} LAN server(s) (tap to fill)"
+                                        )
                                     }
                                 }
                             },
@@ -350,7 +372,7 @@ fun SmbLibraryDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = if (discovering) "LAN 内を検索中..." else "LAN 内の SMB サーバーを自動検索",
+                                text = if (discovering) tr("LAN 内を検索中...", "Scanning LAN...") else tr("LAN 内の SMB サーバーを自動検索", "Auto-Discover LAN SMB Servers"),
                                 color = AurallisColors.IceBlue,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -404,7 +426,7 @@ fun SmbLibraryDialog(
                             OutlinedTextField(
                                 value = host,
                                 onValueChange = { host = it; errorMsg = null },
-                                label = { Text("IP / ホスト名", fontSize = 11.sp) },
+                                label = { Text(tr("IP / ホスト名", "IP / Hostname"), fontSize = 11.sp) },
                                 placeholder = { Text("192.168.1.10 / nas.example.com", color = AurallisColors.TextMuted, fontSize = 12.sp) },
                                 singleLine = true,
                                 colors = tfColors,
@@ -413,7 +435,7 @@ fun SmbLibraryDialog(
                             OutlinedTextField(
                                 value = portStr,
                                 onValueChange = { s -> portStr = s.filter { it.isDigit() }.take(5) },
-                                label = { Text("ポート", fontSize = 11.sp) },
+                                label = { Text(tr("ポート", "Port"), fontSize = 11.sp) },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 colors = tfColors,
@@ -429,7 +451,7 @@ fun SmbLibraryDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("ゲスト / 匿名ログイン", color = AurallisColors.TextPrimary, fontSize = 12.sp)
+                            Text(tr("ゲスト / 匿名ログイン", "Guest / Anonymous Login"), color = AurallisColors.TextPrimary, fontSize = 12.sp)
                             Switch(checked = guest, onCheckedChange = { guest = it })
                         }
 
@@ -442,7 +464,7 @@ fun SmbLibraryDialog(
                                 OutlinedTextField(
                                     value = username,
                                     onValueChange = { username = it },
-                                    label = { Text("ユーザー名", fontSize = 11.sp) },
+                                    label = { Text(tr("ユーザー名", "Username"), fontSize = 11.sp) },
                                     singleLine = true,
                                     colors = tfColors,
                                     modifier = Modifier.weight(1f)
@@ -450,7 +472,7 @@ fun SmbLibraryDialog(
                                 OutlinedTextField(
                                     value = domain,
                                     onValueChange = { domain = it },
-                                    label = { Text("ドメイン(任意)", fontSize = 11.sp) },
+                                    label = { Text(tr("ドメイン(任意)", "Domain (optional)"), fontSize = 11.sp) },
                                     singleLine = true,
                                     colors = tfColors,
                                     modifier = Modifier.width(120.dp)
@@ -460,12 +482,12 @@ fun SmbLibraryDialog(
                             OutlinedTextField(
                                 value = password,
                                 onValueChange = { password = it },
-                                label = { Text("パスワード", fontSize = 11.sp) },
+                                label = { Text(tr("パスワード", "Password"), fontSize = 11.sp) },
                                 singleLine = true,
                                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                                 trailingIcon = {
                                     Text(
-                                        text = if (showPassword) "隠す" else "表示",
+                                        text = if (showPassword) tr("隠す", "Hide") else tr("表示", "Show"),
                                         color = AurallisColors.Gold,
                                         fontSize = 11.sp,
                                         modifier = Modifier
@@ -486,12 +508,12 @@ fun SmbLibraryDialog(
                                 if (loadingShares) return@OutlinedButton
                                 val cleanHost = SmbSecurity.normalizeHost(host)
                                 if (cleanHost.isBlank()) {
-                                    errorMsg = "先に IP アドレスまたはホスト名を入力してください"
+                                    errorMsg = tr("先に IP アドレスまたはホスト名を入力してください", "Enter an IP address or hostname first")
                                     return@OutlinedButton
                                 }
                                 loadingShares = true
                                 errorMsg = null
-                                statusMsg = "共有フォルダ一覧を取得中..."
+                                statusMsg = tr("共有フォルダ一覧を取得中...", "Fetching shared folders...")
                                 scope.launch {
                                     val res = withContext(Dispatchers.IO) {
                                         runCatching {
@@ -509,12 +531,21 @@ fun SmbLibraryDialog(
                                     res.onSuccess { list ->
                                         availableShares = list
                                         statusMsg = if (list.isEmpty()) {
-                                            "共有が見つかりませんでした（共有フォルダ名を直接入力してください）"
+                                            tr(
+                                                "共有が見つかりませんでした（共有フォルダ名を直接入力してください）",
+                                                "No shares found (enter the share name manually)"
+                                            )
                                         } else {
-                                            "${list.size} 件の共有フォルダを取得しました（タップで選択）"
+                                            tr(
+                                                "${list.size} 件の共有フォルダを取得しました（タップで選択）",
+                                                "Found ${list.size} shared folder(s) (tap to select)"
+                                            )
                                         }
                                     }.onFailure { err ->
-                                        errorMsg = "共有一覧取得エラー: ${err.message ?: err.javaClass.simpleName}（共有フォルダ名の直接入力も可能です）"
+                                        errorMsg = tr(
+                                            "共有一覧取得エラー: ${err.message ?: err.javaClass.simpleName}（共有フォルダ名の直接入力も可能です）",
+                                            "Failed to list shares: ${err.message ?: err.javaClass.simpleName} (you can also enter the share name manually)"
+                                        )
                                         statusMsg = null
                                     }
                                 }
@@ -523,7 +554,7 @@ fun SmbLibraryDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = if (loadingShares) "共有フォルダを取得中..." else "共有フォルダ一覧を取得",
+                                text = if (loadingShares) tr("共有フォルダを取得中...", "Fetching shares...") else tr("共有フォルダ一覧を取得", "List Shared Folders"),
                                 color = AurallisColors.GoldBright,
                                 fontSize = 12.sp
                             )
@@ -571,8 +602,8 @@ fun SmbLibraryDialog(
                         OutlinedTextField(
                             value = shareName,
                             onValueChange = { shareName = it; errorMsg = null },
-                            label = { Text("共有フォルダ名（必須）", fontSize = 11.sp) },
-                            placeholder = { Text("例: music", color = AurallisColors.TextMuted, fontSize = 12.sp) },
+                            label = { Text(tr("共有フォルダ名（必須）", "Share Name (required)"), fontSize = 11.sp) },
+                            placeholder = { Text(tr("例: music", "e.g. music"), color = AurallisColors.TextMuted, fontSize = 12.sp) },
                             singleLine = true,
                             colors = tfColors,
                             modifier = Modifier.fillMaxWidth()
@@ -588,8 +619,8 @@ fun SmbLibraryDialog(
                             OutlinedTextField(
                                 value = subPath,
                                 onValueChange = { subPath = it },
-                                label = { Text("サブフォルダ（任意）", fontSize = 11.sp) },
-                                placeholder = { Text("例: Hi-Res/FLAC", color = AurallisColors.TextMuted, fontSize = 12.sp) },
+                                label = { Text(tr("サブフォルダ（任意）", "Subfolder (optional)"), fontSize = 11.sp) },
+                                placeholder = { Text(tr("例: Hi-Res/FLAC", "e.g. Hi-Res/FLAC"), color = AurallisColors.TextMuted, fontSize = 12.sp) },
                                 singleLine = true,
                                 colors = tfColors,
                                 modifier = Modifier.weight(1f)
@@ -602,7 +633,7 @@ fun SmbLibraryDialog(
                                 enabled = !browsingDirs,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                             ) {
-                                Text(if (browsingDirs) "..." else "参照", color = AurallisColors.GoldBright, fontSize = 11.sp)
+                                Text(if (browsingDirs) "..." else tr("参照", "Browse"), color = AurallisColors.GoldBright, fontSize = 11.sp)
                             }
                         }
 
@@ -634,7 +665,7 @@ fun SmbLibraryDialog(
                                     )
                                     if (browserPathSegs.isNotEmpty()) {
                                         Text(
-                                            text = "上へ",
+                                            text = tr("上へ", "Up"),
                                             color = AurallisColors.IceBlue,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
@@ -644,7 +675,7 @@ fun SmbLibraryDialog(
                                         )
                                     }
                                     Text(
-                                        text = "ここを選択",
+                                        text = tr("ここを選択", "Select Here"),
                                         color = AurallisColors.Emerald,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
@@ -659,7 +690,7 @@ fun SmbLibraryDialog(
                                     )
                                 }
                                 if (browserDirs.isEmpty()) {
-                                    Text("（サブフォルダなし）", color = AurallisColors.TextMuted, fontSize = 11.sp)
+                                    Text(tr("（サブフォルダなし）", "(No subfolders)"), color = AurallisColors.TextMuted, fontSize = 11.sp)
                                 } else {
                                     browserDirs.take(30).forEach { d ->
                                         Row(
@@ -693,8 +724,8 @@ fun SmbLibraryDialog(
                         OutlinedTextField(
                             value = label,
                             onValueChange = { label = it },
-                            label = { Text("表示名（任意）", fontSize = 11.sp) },
-                            placeholder = { Text("例: リビング NAS", color = AurallisColors.TextMuted, fontSize = 12.sp) },
+                            label = { Text(tr("表示名（任意）", "Display Name (optional)"), fontSize = 11.sp) },
+                            placeholder = { Text(tr("例: リビング NAS", "e.g. Living Room NAS"), color = AurallisColors.TextMuted, fontSize = 12.sp) },
                             singleLine = true,
                             colors = tfColors,
                             modifier = Modifier.fillMaxWidth()
@@ -719,16 +750,16 @@ fun SmbLibraryDialog(
                         if (testingAndSaving) return@Button
                         val cfg = buildTempConfig()
                         if (cfg.host.isBlank()) {
-                            errorMsg = "IP アドレスまたはホスト名を入力してください"
+                            errorMsg = tr("IP アドレスまたはホスト名を入力してください", "Please enter an IP address or hostname")
                             return@Button
                         }
                         if (cfg.shareName.isBlank()) {
-                            errorMsg = "共有フォルダ名を入力または一覧から選択してください"
+                            errorMsg = tr("共有フォルダ名を入力または一覧から選択してください", "Please enter or select a share name")
                             return@Button
                         }
                         testingAndSaving = true
                         errorMsg = null
-                        statusMsg = "SMB サーバー接続を確認中..."
+                        statusMsg = tr("SMB サーバー接続を確認中...", "Testing SMB server connection...")
                         scope.launch {
                             val check = withContext(Dispatchers.IO) {
                                 runCatching {
@@ -741,7 +772,10 @@ fun SmbLibraryDialog(
                                 AudioPlaybackEngine.connectAndLoadSmbLibrary(context, cfg.copy(enabled = true), forceRescan = true)
                                 onDismiss()
                             }.onFailure { err ->
-                                errorMsg = "接続失敗: ${err.message ?: err.javaClass.simpleName}"
+                                errorMsg = tr(
+                                    "接続失敗: ${err.message ?: err.javaClass.simpleName}",
+                                    "Connection failed: ${err.message ?: err.javaClass.simpleName}"
+                                )
                                 statusMsg = null
                             }
                         }
@@ -754,7 +788,7 @@ fun SmbLibraryDialog(
                     )
                 ) {
                     Text(
-                        text = if (testingAndSaving) "接続を確認中..." else "接続 ＆ ライブラリを読み込む",
+                        text = if (testingAndSaving) tr("接続を確認中...", "Testing connection...") else tr("接続 ＆ ライブラリを読み込む", "Connect & Load Library"),
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )

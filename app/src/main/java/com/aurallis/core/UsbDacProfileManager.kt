@@ -5,11 +5,13 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class DsdPackingMode(val code: Int, val id: String, val label: String) {
-    AUTO(0, "AUTO", "自動 (DAC/Quirk)"),
-    DSD_U32_BE(1, "DSD_U32_BE", "DSD_U32_BE"),
-    DSD_U32_LE(2, "DSD_U32_LE", "DSD_U32_LE"),
-    DSD_U16_LE(3, "DSD_U16_LE", "DSD_U16_LE");
+enum class DsdPackingMode(val code: Int, val id: String, private val labelJa: String, private val labelEn: String) {
+    AUTO(0, "AUTO", "自動 (DAC/Quirk)", "Auto (DAC/Quirk)"),
+    DSD_U32_BE(1, "DSD_U32_BE", "DSD_U32_BE", "DSD_U32_BE"),
+    DSD_U32_LE(2, "DSD_U32_LE", "DSD_U32_LE", "DSD_U32_LE"),
+    DSD_U16_LE(3, "DSD_U16_LE", "DSD_U16_LE", "DSD_U16_LE");
+
+    val label: String get() = tr(labelJa, labelEn)
 
     companion object {
         fun fromId(raw: String?): DsdPackingMode {
@@ -19,10 +21,12 @@ enum class DsdPackingMode(val code: Int, val id: String, val label: String) {
     }
 }
 
-enum class DopAlignmentMode(val code: Int, val id: String, val label: String) {
-    AUTO(0, "AUTO", "自動"),
-    MSB(1, "MSB", "MSB 寄せ (32b)"),
-    LSB(2, "LSB", "LSB 寄せ (24-in-32)");
+enum class DopAlignmentMode(val code: Int, val id: String, private val labelJa: String, private val labelEn: String) {
+    AUTO(0, "AUTO", "自動", "Auto"),
+    MSB(1, "MSB", "MSB 寄せ (32b)", "MSB-aligned (32b)"),
+    LSB(2, "LSB", "LSB 寄せ (24-in-32)", "LSB-aligned (24-in-32)");
+
+    val label: String get() = tr(labelJa, labelEn)
 
     companion object {
         fun fromId(raw: String?): DopAlignmentMode {
@@ -51,7 +55,7 @@ data class UsbManualOverride(
         .put("maxRate", maxSampleRateHz)
 
     fun summaryText(): String {
-        if (isDefault) return "すべて自動"
+        if (isDefault) return tr("すべて自動", "All Auto")
         val parts = mutableListOf<String>()
         if (altSetting > 0) parts.add("Alt=$altSetting")
         if (dsdPacking != DsdPackingMode.AUTO) parts.add("DSD=${dsdPacking.id}")

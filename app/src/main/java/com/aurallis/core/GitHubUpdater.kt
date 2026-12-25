@@ -66,9 +66,9 @@ object GitHubUpdater {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            pi.versionName ?: "1.3.1"
+            pi.versionName ?: "1.3.2"
         } catch (_: Throwable) {
-            "1.3.1"
+            "1.3.2"
         }
     }
 
@@ -87,7 +87,7 @@ object GitHubUpdater {
             it.copy(
                 checking = true,
                 needInstallPermission = false,
-                statusMessage = if (silent) it.statusMessage else "GitHub の最新リリースを確認中..."
+                statusMessage = if (silent) it.statusMessage else trBg("GitHub の最新リリースを確認中...", "Checking GitHub for updates...")
             )
         }
 
@@ -104,7 +104,7 @@ object GitHubUpdater {
                 if (code !in 200..299) {
                     conn.disconnect()
                     if (!silent) {
-                        _state.update { it.copy(checking = false, statusMessage = "確認に失敗しました (HTTP $code)") }
+                        _state.update { it.copy(checking = false, statusMessage = trBg("確認に失敗しました (HTTP $code)", "Update check failed (HTTP $code)")) }
                     } else {
                         _state.update { it.copy(checking = false) }
                     }
@@ -155,7 +155,7 @@ object GitHubUpdater {
                         it.copy(
                             checking = false,
                             availableRelease = bestRelease,
-                            statusMessage = "新バージョン ${bestRelease.tagName} が利用可能です"
+                            statusMessage = trBg("新バージョン ${bestRelease.tagName} が利用可能です", "New version ${bestRelease.tagName} is available")
                         )
                     }
                 } else {
@@ -163,7 +163,7 @@ object GitHubUpdater {
                         it.copy(
                             checking = false,
                             availableRelease = null,
-                            statusMessage = if (silent) null else "最新バージョンです（$currentVer）"
+                            statusMessage = if (silent) null else trBg("最新バージョンです（$currentVer）", "Up to date ($currentVer)")
                         )
                     }
                 }
@@ -172,7 +172,7 @@ object GitHubUpdater {
                 _state.update {
                     it.copy(
                         checking = false,
-                        statusMessage = if (silent) it.statusMessage else "確認エラー（オフラインまたは接続不可）"
+                        statusMessage = if (silent) it.statusMessage else trBg("確認エラー（オフラインまたは接続不可）", "Check error (offline or unreachable)")
                     )
                 }
             }
@@ -188,7 +188,7 @@ object GitHubUpdater {
             _state.update {
                 it.copy(
                     needInstallPermission = true,
-                    statusMessage = "「この提供元のアプリを許可」を ON にして戻り、再度「ダウンロード＆更新」を押して下さい"
+                    statusMessage = trBg("「この提供元のアプリを許可」を ON にして戻り、再度「ダウンロード＆更新」を押して下さい", "Enable \"Allow from this source\", return, and tap Update again")
                 )
             }
             try {
@@ -206,7 +206,7 @@ object GitHubUpdater {
                 downloading = true,
                 downloadProgress = 0f,
                 needInstallPermission = false,
-                statusMessage = "${release.tagName} をダウンロード中..."
+                statusMessage = trBg("${release.tagName} をダウンロード中...", "Downloading ${release.tagName}...")
             )
         }
 
@@ -232,7 +232,7 @@ object GitHubUpdater {
                 if (code !in 200..299) {
                     conn.disconnect()
                     _state.update {
-                        it.copy(downloading = false, statusMessage = "ダウンロード失敗 (HTTP $code)")
+                        it.copy(downloading = false, statusMessage = trBg("ダウンロード失敗 (HTTP $code)", "Download failed (HTTP $code)"))
                     }
                     return@Thread
                 }
@@ -260,7 +260,7 @@ object GitHubUpdater {
                     it.copy(
                         downloading = false,
                         downloadProgress = 1f,
-                        statusMessage = "インストーラーを起動しています..."
+                        statusMessage = trBg("インストーラーを起動しています...", "Launching installer...")
                     )
                 }
 
@@ -279,7 +279,7 @@ object GitHubUpdater {
                 _state.update {
                     it.copy(
                         downloading = false,
-                        statusMessage = "更新失敗: ${t.message ?: t.javaClass.simpleName}"
+                        statusMessage = trBg("更新失敗: ${t.message ?: t.javaClass.simpleName}", "Update failed: ${t.message ?: t.javaClass.simpleName}")
                     )
                 }
             }

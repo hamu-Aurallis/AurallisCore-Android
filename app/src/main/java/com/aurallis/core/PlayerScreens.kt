@@ -2,6 +2,7 @@ package com.aurallis.core
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.BlurMaskFilter
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
@@ -47,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -83,12 +85,14 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-enum class LibraryView(val label: String) {
-    ALBUMS("アルバム"),
-    ARTISTS("アーティスト"),
-    SONGS("曲"),
-    FOLDERS("フォルダ"),
-    PLAYLISTS("プレイリスト")
+enum class LibraryView(private val labelJa: String, private val labelEn: String) {
+    ALBUMS("アルバム", "Albums"),
+    ARTISTS("アーティスト", "Artists"),
+    SONGS("曲", "Songs"),
+    FOLDERS("フォルダ", "Folders"),
+    PLAYLISTS("プレイリスト", "Playlists");
+
+    val label: String get() = tr(labelJa, labelEn)
 }
 
 class PlayerLibraryState(
@@ -185,10 +189,13 @@ fun SettingsDrawerContent(
             HorizontalDivider(color = AurallisColors.BorderSubtle)
 
             // Music Source & Folders (Multi-folder & Multi-NAS integrated management)
-            AurallisCard(title = "フォルダ ＆ ライブラリ設定") {
+            AurallisCard(title = tr("フォルダ ＆ ライブラリ設定", "Folders & Library")) {
                 if (!uiState.savedFolderLabel.isNullOrBlank()) {
                     Text(
-                        text = "ライブラリ: ${uiState.savedFolderLabel}（${uiState.tracks.size} 曲）",
+                        text = tr(
+                            "ライブラリ: ${uiState.savedFolderLabel}（${uiState.tracks.size} 曲）",
+                            "Library: ${uiState.savedFolderLabel} (${uiState.tracks.size} songs)"
+                        ),
                         color = if (uiState.activeSmbServerId != null) AurallisColors.IceBlue else AurallisColors.Gold,
                         fontSize = 11.sp
                     )
@@ -197,7 +204,7 @@ fun SettingsDrawerContent(
 
                 // Registered Local Folders list with ON/OFF & remove
                 if (uiState.localFolders.isNotEmpty()) {
-                    Text("登録済みローカルフォルダ", color = AurallisColors.TextMuted, fontSize = 10.sp)
+                    Text(tr("登録済みローカルフォルダ", "Local Folders"), color = AurallisColors.TextMuted, fontSize = 10.sp)
                     Spacer(modifier = Modifier.height(4.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         uiState.localFolders.forEach { folder ->
@@ -245,7 +252,7 @@ fun SettingsDrawerContent(
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = "再スキャン",
+                                        text = tr("再スキャン", "Rescan"),
                                         color = AurallisColors.GoldBright,
                                         fontSize = 10.sp,
                                         modifier = Modifier
@@ -258,7 +265,7 @@ fun SettingsDrawerContent(
                                             .padding(horizontal = 7.dp, vertical = 3.dp)
                                     )
                                     Text(
-                                        text = "解除",
+                                        text = tr("解除", "Remove"),
                                         color = AurallisColors.DangerRed,
                                         fontSize = 10.sp,
                                         modifier = Modifier
@@ -279,7 +286,7 @@ fun SettingsDrawerContent(
 
                 // Registered NAS / SMB Servers quick toggle & remove
                 if (uiState.smbServers.isNotEmpty()) {
-                    Text("登録済み NAS / SMB 共有", color = AurallisColors.TextMuted, fontSize = 10.sp)
+                    Text(tr("登録済み NAS / SMB 共有", "NAS / SMB Shares"), color = AurallisColors.TextMuted, fontSize = 10.sp)
                     Spacer(modifier = Modifier.height(4.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         uiState.smbServers.forEach { srv ->
@@ -327,7 +334,7 @@ fun SettingsDrawerContent(
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = "再スキャン",
+                                        text = tr("再スキャン", "Rescan"),
                                         color = AurallisColors.IceBlue,
                                         fontSize = 10.sp,
                                         modifier = Modifier
@@ -340,7 +347,7 @@ fun SettingsDrawerContent(
                                             .padding(horizontal = 7.dp, vertical = 3.dp)
                                     )
                                     Text(
-                                        text = "解除",
+                                        text = tr("解除", "Remove"),
                                         color = AurallisColors.DangerRed,
                                         fontSize = 10.sp,
                                         modifier = Modifier
@@ -370,7 +377,7 @@ fun SettingsDrawerContent(
                         contentColor = AurallisColors.BgChassis
                     )
                 ) {
-                    Text("＋ フォルダを追加（microSD / 内蔵）", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(tr("＋ フォルダを追加（microSD / 内蔵）", "+ Add Folder (microSD / Internal)"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedButton(
@@ -384,7 +391,11 @@ fun SettingsDrawerContent(
                         ServerIcon(color = AurallisColors.IceBlue, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (uiState.smbServers.isNotEmpty()) "NAS / SMB 共有を追加・管理" else "NAS / SMB 共有ライブラリ",
+                            text = if (uiState.smbServers.isNotEmpty()) {
+                                tr("NAS / SMB 共有を追加・管理", "Add / Manage NAS / SMB")
+                            } else {
+                                tr("NAS / SMB 共有ライブラリ", "NAS / SMB Share Library")
+                            },
                             color = AurallisColors.IceBlue,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -402,7 +413,11 @@ fun SettingsDrawerContent(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = if (uiState.isScanning) "ライブラリを再スキャン中..." else "有効なライブラリをすべて再スキャン",
+                            text = if (uiState.isScanning) {
+                                tr("ライブラリを再スキャン中...", "Rescanning library...")
+                            } else {
+                                tr("有効なライブラリをすべて再スキャン", "Rescan All Enabled Libraries")
+                            },
                             color = AurallisColors.GoldBright,
                             fontSize = 11.sp
                         )
@@ -420,7 +435,7 @@ fun SettingsDrawerContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("端末の音楽ライブラリ", color = AurallisColors.TextPrimary, fontSize = 11.sp)
+                        Text(tr("端末の音楽ライブラリ", "Device Music Library"), color = AurallisColors.TextPrimary, fontSize = 11.sp)
                         Switch(
                             checked = uiState.mediaStoreEnabled,
                             onCheckedChange = { AudioPlaybackEngine.setMediaStoreEnabled(context, it) }
@@ -434,7 +449,7 @@ fun SettingsDrawerContent(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("端末の音楽ライブラリをスキャン", color = AurallisColors.TextPrimary, fontSize = 12.sp)
+                        Text(tr("端末の音楽ライブラリをスキャン", "Scan Device Music Library"), color = AurallisColors.TextPrimary, fontSize = 12.sp)
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -445,21 +460,21 @@ fun SettingsDrawerContent(
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("単体ファイルを開く", color = AurallisColors.TextSecondary, fontSize = 12.sp)
+                    Text(tr("単体ファイルを開く", "Open Single File"), color = AurallisColors.TextSecondary, fontSize = 12.sp)
                 }
             }
 
             // Display & Navigation Settings (Drawer edge-swipe toggle + Album Grid columns)
-            AurallisCard(title = "表示 ＆ 操作設定") {
+            AurallisCard(title = tr("表示 ＆ 操作設定", "Display & Controls")) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("左端スワイプでメニューを開く", color = AurallisColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(tr("左端スワイプでメニューを開く", "Edge-Swipe to Open Menu"), color = AurallisColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         Text(
-                            text = "OFF 時は左上の ≡ ボタンのみで開きます",
+                            text = tr("OFF 時は左上の ≡ ボタンのみで開きます", "When OFF, use the top-left ≡ button only"),
                             color = AurallisColors.TextMuted,
                             fontSize = 10.sp,
                             lineHeight = 14.sp
@@ -476,9 +491,9 @@ fun SettingsDrawerContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("アルバム表示列数", color = AurallisColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(tr("アルバム表示列数", "Album Grid Columns"), color = AurallisColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        text = "${settings.albumGridColumns} 列（ピンチ拡縮可）",
+                        text = tr("${settings.albumGridColumns} 列（ピンチ拡縮可）", "${settings.albumGridColumns} cols (pinch to zoom)"),
                         color = AurallisColors.Gold,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace
@@ -506,7 +521,7 @@ fun SettingsDrawerContent(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "${cols}列",
+                                text = tr("${cols}列", "$cols"),
                                 color = if (active) AurallisColors.GoldBright else AurallisColors.TextSecondary,
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
@@ -518,13 +533,13 @@ fun SettingsDrawerContent(
             }
 
             // Digital Volume Ceiling
-            AurallisCard(title = "ボリューム上限設定", accent = AurallisColors.Amber) {
+            AurallisCard(title = tr("ボリューム上限設定", "Volume Ceiling"), accent = AurallisColors.Amber) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("最大許可音量", color = AurallisColors.TextSecondary, fontSize = 12.sp)
+                    Text(tr("最大許可音量", "Max Allowed Volume"), color = AurallisColors.TextSecondary, fontSize = 12.sp)
                     Text(
                         text = String.format("MAX %.1f dB", settings.maxVolumeDb),
                         color = AurallisColors.Amber,
@@ -588,25 +603,25 @@ fun SettingsDrawerContent(
                     val ok = DiagnosticLogger.writeToUri(context, uri, rep)
                     Toast.makeText(
                         context,
-                        if (ok) "診断ログを保存しました" else "診断ログの保存に失敗しました",
+                        if (ok) tr("診断ログを保存しました", "Diagnostic log saved") else tr("診断ログの保存に失敗しました", "Failed to save diagnostic log"),
                         Toast.LENGTH_SHORT
                     ).show()
                 }
             }
 
-            AurallisCard(title = "USB DAC ＆ 保護設定") {
+            AurallisCard(title = tr("USB DAC ＆ 保護設定", "USB DAC & Protection")) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("独自 UAC2 USB ドライバ", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                        Text(tr("独自 UAC2 USB ドライバ", "Direct UAC2 USB Driver"), color = AurallisColors.TextPrimary, fontSize = 13.sp)
                         val dacLine = when {
                             uiState.usbDacName != null && uiState.usbDacVidPid != null ->
                                 "${uiState.usbDacName} (${uiState.usbDacVidPid.uppercase()})"
                             uiState.usbDacName != null -> uiState.usbDacName
-                            else -> "USB DAC 未接続"
+                            else -> tr("USB DAC 未接続", "No USB DAC connected")
                         }
                         Text(
                             text = dacLine,
@@ -638,7 +653,7 @@ fun SettingsDrawerContent(
                             contentColor = AurallisColors.BgChassis
                         )
                     ) {
-                        Text("USB DAC 直接制御を許可", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(tr("USB DAC 直接制御を許可", "Allow Direct USB DAC Access"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
                 HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 8.dp))
@@ -650,9 +665,12 @@ fun SettingsDrawerContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("初回接続 DAC 安全音量", color = AurallisColors.TextPrimary, fontSize = 12.5.sp)
+                        Text(tr("初回接続 DAC 安全音量", "First-Connect DAC Safety Volume"), color = AurallisColors.TextPrimary, fontSize = 12.5.sp)
                         Text(
-                            text = "未登録 DAC 接続時に自動で ${settings.firstConnectSafetyVolumeDb.roundToInt()} dB へ減衰",
+                            text = tr(
+                                "未登録 DAC 接続時に自動で ${settings.firstConnectSafetyVolumeDb.roundToInt()} dB へ減衰",
+                                "Auto-attenuate new DACs to ${settings.firstConnectSafetyVolumeDb.roundToInt()} dB"
+                            ),
                             color = AurallisColors.TextMuted,
                             fontSize = 10.sp,
                             lineHeight = 14.sp
@@ -701,7 +719,7 @@ fun SettingsDrawerContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("SafeHeadroom クリップ保護", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                    Text(tr("SafeHeadroom クリップ保護", "SafeHeadroom Clip Protection"), color = AurallisColors.TextPrimary, fontSize = 13.sp)
                     Switch(
                         checked = settings.safeHeadroom,
                         onCheckedChange = { en ->
@@ -728,7 +746,11 @@ fun SettingsDrawerContent(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (uiState.usbDacHasAssignedPeq) "PEQ 紐付済（更新）" else "現在 PEQ を DAC に記憶",
+                                text = if (uiState.usbDacHasAssignedPeq) {
+                                    tr("PEQ 紐付済（更新）", "PEQ Bound (Update)")
+                                } else {
+                                    tr("現在 PEQ を DAC に記憶", "Bind Current PEQ to DAC")
+                                },
                                 color = if (uiState.usbDacHasAssignedPeq) AurallisColors.GoldBright else AurallisColors.TextPrimary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -746,7 +768,7 @@ fun SettingsDrawerContent(
                                     .padding(vertical = 6.dp, horizontal = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("解除", color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
+                                Text(tr("解除", "Clear"), color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
                             }
                         }
                     }
@@ -771,7 +793,7 @@ fun SettingsDrawerContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("実験的 USB オーバーライド（上級者用）", color = AurallisColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(tr("実験的 USB オーバーライド（上級者用）", "Experimental USB Overrides (Advanced)"), color = AurallisColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 Text(settings.usbOverride.summaryText(), color = AurallisColors.TextMuted, fontSize = 10.sp)
                             }
                             Text(if (showUsbOverride) "▲" else "▼", color = AurallisColors.Gold, fontSize = 10.sp)
@@ -786,7 +808,7 @@ fun SettingsDrawerContent(
                                 .padding(top = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("AltSetting 手動指定", color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
+                            Text(tr("AltSetting 手動指定", "Manual AltSetting"), color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 listOf(0, 1, 2, 3, 4, 5).forEach { alt ->
                                     val sel = ovr.altSetting == alt
@@ -801,7 +823,7 @@ fun SettingsDrawerContent(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = if (alt == 0) "自動" else "$alt",
+                                            text = if (alt == 0) tr("自動", "Auto") else "$alt",
                                             color = if (sel) AurallisColors.GoldBright else AurallisColors.TextSecondary,
                                             fontSize = 10.sp,
                                             fontFamily = FontFamily.Monospace
@@ -810,7 +832,7 @@ fun SettingsDrawerContent(
                                 }
                             }
 
-                            Text("Native DSD パッキング方式", color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
+                            Text(tr("Native DSD パッキング方式", "Native DSD Packing"), color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 DsdPackingMode.entries.forEach { pack ->
                                     val sel = ovr.dsdPacking == pack
@@ -826,7 +848,7 @@ fun SettingsDrawerContent(
                                     ) {
                                         Text(
                                             text = when (pack) {
-                                                DsdPackingMode.AUTO -> "自動"
+                                                DsdPackingMode.AUTO -> tr("自動", "Auto")
                                                 DsdPackingMode.DSD_U32_BE -> "U32_BE"
                                                 DsdPackingMode.DSD_U32_LE -> "U32_LE"
                                                 DsdPackingMode.DSD_U16_LE -> "U16_LE"
@@ -839,7 +861,7 @@ fun SettingsDrawerContent(
                                 }
                             }
 
-                            Text("DoP アライメント (32-bit コンテナ)", color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
+                            Text(tr("DoP アライメント (32-bit コンテナ)", "DoP Alignment (32-bit Container)"), color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 DopAlignmentMode.entries.forEach { align ->
                                     val sel = ovr.dopAlignment == align
@@ -863,9 +885,9 @@ fun SettingsDrawerContent(
                                 }
                             }
 
-                            Text("最大サンプルレート制限", color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
+                            Text(tr("最大サンプルレート制限", "Max Sample Rate Limit"), color = AurallisColors.TextSecondary, fontSize = 10.5.sp)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                listOf(0 to "自動", 192000 to "192k", 384000 to "384k", 768000 to "768k").forEach { (hz, lbl) ->
+                                listOf(0 to tr("自動", "Auto"), 192000 to "192k", 384000 to "384k", 768000 to "768k").forEach { (hz, lbl) ->
                                     val sel = ovr.maxSampleRateHz == hz
                                     Box(
                                         modifier = Modifier
@@ -893,7 +915,7 @@ fun SettingsDrawerContent(
                                     modifier = Modifier.fillMaxWidth(),
                                     contentPadding = PaddingValues(vertical = 4.dp)
                                 ) {
-                                    Text("オーバーライドを自動にリセット", color = AurallisColors.TextSecondary, fontSize = 11.sp)
+                                    Text(tr("オーバーライドを自動にリセット", "Reset Overrides to Auto"), color = AurallisColors.TextSecondary, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -902,19 +924,25 @@ fun SettingsDrawerContent(
             }
 
             // Phase 3: UPnP AV Renderer (Qobuz / TIDAL via BubbleUPnP / mconnect)
-            AurallisCard(title = "UPnP AV レンダラー（外部連携）", accent = AurallisColors.IceBlue) {
+            AurallisCard(title = tr("UPnP AV レンダラー（外部連携）", "UPnP AV Renderer (External)"), accent = AurallisColors.IceBlue) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("UPnP レンダラーを起動", color = AurallisColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(tr("UPnP レンダラーを起動", "Enable UPnP Renderer"), color = AurallisColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         Text(
                             text = if (uiState.upnpEnabled) {
-                                "稼働中: ${UpnpAvRenderer.FRIENDLY_NAME}\n${uiState.upnpEndpoint}"
+                                tr(
+                                    "稼働中: ${UpnpAvRenderer.FRIENDLY_NAME}\n${uiState.upnpEndpoint}",
+                                    "Active: ${UpnpAvRenderer.FRIENDLY_NAME}\n${uiState.upnpEndpoint}"
+                                )
                             } else {
-                                "BubbleUPnP / mconnect 等から Qobuz・TIDAL 音源を直接再生（起動中はプレーヤーと排他）"
+                                tr(
+                                    "BubbleUPnP / mconnect 等から Qobuz・TIDAL 音源を直接再生（起動中はプレーヤーと排他）",
+                                    "Stream Qobuz / TIDAL via BubbleUPnP, mconnect, etc. (exclusive with built-in player)"
+                                )
                             },
                             color = if (uiState.upnpEnabled) AurallisColors.IceBlue else AurallisColors.TextMuted,
                             fontSize = 10.5.sp,
@@ -929,7 +957,7 @@ fun SettingsDrawerContent(
             }
 
             // Diagnostics (Fixed USB probe + Tester Log File Export & Share!)
-            AurallisCard(title = "診断 ＆ ベンチマーク") {
+            AurallisCard(title = tr("診断 ＆ ベンチマーク", "Diagnostics & Benchmark")) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -938,12 +966,12 @@ fun SettingsDrawerContent(
                         onClick = { AudioPlaybackEngine.runSelfTest() },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
-                    ) { Text("DSP 計測", fontSize = 11.sp, color = AurallisColors.Gold) }
+                    ) { Text(tr("DSP 計測", "DSP Bench"), fontSize = 11.sp, color = AurallisColors.Gold) }
                     OutlinedButton(
                         onClick = { AudioPlaybackEngine.runAudioDiagnostics() },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
-                    ) { Text("出力＆DAC診断", fontSize = 11.sp, color = AurallisColors.IceBlue) }
+                    ) { Text(tr("出力＆DAC診断", "Audio & DAC Diag"), fontSize = 11.sp, color = AurallisColors.IceBlue) }
                 }
                 uiState.selfTestReport?.let { rep ->
                     Spacer(modifier = Modifier.height(6.dp))
@@ -959,7 +987,7 @@ fun SettingsDrawerContent(
                             onClick = { saveDiagLauncher.launch(DiagnosticLogger.suggestedFileName()) },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                        ) { Text("ログ保存", fontSize = 10.5.sp, color = AurallisColors.GoldBright) }
+                        ) { Text(tr("ログ保存", "Save Log"), fontSize = 10.5.sp, color = AurallisColors.GoldBright) }
                         OutlinedButton(
                             onClick = {
                                 try {
@@ -975,22 +1003,22 @@ fun SettingsDrawerContent(
                                         putExtra(Intent.EXTRA_STREAM, uri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    context.startActivity(Intent.createChooser(shareIntent, "診断ログを共有"))
+                                    context.startActivity(Intent.createChooser(shareIntent, tr("診断ログを共有", "Share Diagnostic Log")))
                                 } catch (t: Throwable) {
-                                    Toast.makeText(context, "共有エラー: ${t.message}", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, tr("共有エラー: ${t.message}", "Share error: ${t.message}"), Toast.LENGTH_SHORT).show()
                                 }
                             },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                        ) { Text("共有", fontSize = 10.5.sp, color = AurallisColors.IceBlue) }
+                        ) { Text(tr("共有", "Share"), fontSize = 10.5.sp, color = AurallisColors.IceBlue) }
                         OutlinedButton(
                             onClick = {
                                 clipboard.setText(AnnotatedString(diag))
-                                Toast.makeText(context, "診断ログをコピーしました", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, tr("診断ログをコピーしました", "Diagnostic log copied"), Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                        ) { Text("コピー", fontSize = 10.5.sp, color = AurallisColors.Amber) }
+                        ) { Text(tr("コピー", "Copy"), fontSize = 10.5.sp, color = AurallisColors.Amber) }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(diag, color = AurallisColors.TextSecondary, fontSize = 9.sp, lineHeight = 13.sp, fontFamily = FontFamily.Monospace)
@@ -998,7 +1026,7 @@ fun SettingsDrawerContent(
             }
 
             // About, Self-Update & Developer Support
-            AurallisCard(title = "ABOUT ＆ アップデート") {
+            AurallisCard(title = tr("ABOUT ＆ アップデート", "About & Updates")) {
                 Text(
                     text = "Aurallis Core for Android",
                     color = AurallisColors.TextPrimary,
@@ -1027,7 +1055,11 @@ fun SettingsDrawerContent(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        text = if (updateState.checking) "GitHub を確認中..." else "GitHub からアップデートを確認",
+                        text = if (updateState.checking) {
+                            tr("GitHub を確認中...", "Checking GitHub...")
+                        } else {
+                            tr("GitHub からアップデートを確認", "Check GitHub for Updates")
+                        },
                         color = AurallisColors.GoldBright,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -1078,14 +1110,17 @@ fun SettingsDrawerContent(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                     ) {
                         val sizeMb = if (rel.apkSizeBytes > 0) String.format(" (%.1f MB)", rel.apkSizeBytes / (1024.0 * 1024.0)) else ""
-                        Text("${rel.tagName} をダウンロード＆更新$sizeMb", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(tr("${rel.tagName} をダウンロード＆更新$sizeMb", "Download & Install ${rel.tagName}$sizeMb"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
 
                 HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 10.dp))
 
                 Text(
-                    text = "開発の継続・実機検証機材の拡充にご支援いただけると励みになります。",
+                    text = tr(
+                        "開発の継続・実機検証機材の拡充にご支援いただけると励みになります。",
+                        "Your support helps sustain ongoing development and real-device DAC testing."
+                    ),
                     color = AurallisColors.TextSecondary,
                     fontSize = 11.sp,
                     lineHeight = 16.sp
@@ -1104,7 +1139,7 @@ fun SettingsDrawerContent(
                     ),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                 ) {
-                    Text("BOOTH で開発者を支援", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(tr("BOOTH で開発者を支援", "Support Developer on BOOTH"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
                 Text(
                     text = GitHubUpdater.BOOTH_URL,
@@ -1122,7 +1157,7 @@ fun SettingsDrawerContent(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                 ) {
-                    Text("GitHub（Android 版）を開く", color = AurallisColors.TextPrimary, fontSize = 11.sp)
+                    Text(tr("GitHub（Android 版）を開く", "Open GitHub (Android)"), color = AurallisColors.TextPrimary, fontSize = 11.sp)
                 }
                 Text(
                     text = GitHubUpdater.REPO_URL,
@@ -1199,12 +1234,15 @@ fun PlayerLibraryScreen(
                 } else {
                     Toast.makeText(
                         context,
-                        "「${report.playlistName}」を読み込みました（${report.matchedCount} 曲）",
+                        tr(
+                            "「${report.playlistName}」を読み込みました（${report.matchedCount} 曲）",
+                            "Imported \"${report.playlistName}\" (${report.matchedCount} songs)"
+                        ),
                         Toast.LENGTH_SHORT
                     ).show()
                 }
             } else {
-                m3uMessageDialog = "M3U8 読込エラー" to (report.errorMessage ?: "読み込みに失敗しました")
+                m3uMessageDialog = tr("M3U8 読込エラー", "M3U8 Import Error") to (report.errorMessage ?: tr("読み込みに失敗しました", "Import failed"))
             }
         }
     }
@@ -1219,11 +1257,14 @@ fun PlayerLibraryScreen(
             if (report.success) {
                 Toast.makeText(
                     context,
-                    "「${report.playlistName}」を M3U8 に保存しました（${report.exportedCount} 曲）",
+                    tr(
+                        "「${report.playlistName}」を M3U8 に保存しました（${report.exportedCount} 曲）",
+                        "Exported \"${report.playlistName}\" to M3U8 (${report.exportedCount} songs)"
+                    ),
                     Toast.LENGTH_SHORT
                 ).show()
             } else {
-                m3uMessageDialog = "M3U8 保存エラー" to (report.errorMessage ?: "保存に失敗しました")
+                m3uMessageDialog = tr("M3U8 保存エラー", "M3U8 Save Error") to (report.errorMessage ?: tr("保存に失敗しました", "Save failed"))
             }
         }
     }
@@ -1245,11 +1286,14 @@ fun PlayerLibraryScreen(
         } else if (res.success) {
             Toast.makeText(
                 context,
-                "「${res.playlistName}」を M3U8 に上書き保存しました（${res.exportedCount} 曲）",
+                tr(
+                    "「${res.playlistName}」を M3U8 に上書き保存しました（${res.exportedCount} 曲）",
+                    "Saved \"${res.playlistName}\" to M3U8 (${res.exportedCount} songs)"
+                ),
                 Toast.LENGTH_SHORT
             ).show()
         } else {
-            m3uMessageDialog = "M3U8 保存エラー" to (res.errorMessage ?: "保存に失敗しました")
+            m3uMessageDialog = tr("M3U8 保存エラー", "M3U8 Save Error") to (res.errorMessage ?: tr("保存に失敗しました", "Save failed"))
         }
     }
 
@@ -1302,15 +1346,16 @@ fun PlayerLibraryScreen(
             uiState.smbServers.count { it.enabled } +
             (if (uiState.mediaStoreEnabled) 1 else 0)
     }
-    val sourceLabelById = remember(uiState.localFolders, uiState.smbServers) {
+    val isEnglish = AppLocale.isEnglish
+    val sourceLabelById = remember(uiState.localFolders, uiState.smbServers, isEnglish) {
         buildMap<String, String> {
             uiState.localFolders.forEach { put(it.id, it.label) }
             uiState.smbServers.forEach { put(it.id, "NAS: ${it.displayTitle}") }
-            put("media_store", "端末ライブラリ")
+            put("media_store", tr("端末ライブラリ", "Device Library"))
         }
     }
     fun fullFolderPathOf(t: TrackItem): List<String> {
-        val fallbackRoot = sourceLabelById[t.sourceId] ?: uiState.savedFolderLabel ?: "フォルダ"
+        val fallbackRoot = sourceLabelById[t.sourceId] ?: uiState.savedFolderLabel ?: tr("フォルダ", "Folder")
         return if (enabledSourceCount > 1) {
             if (t.relativePath.isNotEmpty()) t.relativePath else listOf(fallbackRoot)
         } else {
@@ -1318,7 +1363,7 @@ fun PlayerLibraryScreen(
         }
     }
 
-    val albumFolderRoots = remember(uiState.tracks, enabledSourceCount, sourceLabelById, uiState.savedFolderLabel) {
+    val albumFolderRoots = remember(uiState.tracks, enabledSourceCount, sourceLabelById, uiState.savedFolderLabel, isEnglish) {
         buildAlbumFolderTree(uiState.tracks) { fullFolderPathOf(it) }
     }
 
@@ -1371,7 +1416,7 @@ fun PlayerLibraryScreen(
             .sortedBy { it.name.lowercase() }
     }
 
-    val folderFilteredTracks = remember(indexedTracks, albumFilterPath, enabledSourceCount, sourceLabelById, uiState.savedFolderLabel) {
+    val folderFilteredTracks = remember(indexedTracks, albumFilterPath, enabledSourceCount, sourceLabelById, uiState.savedFolderLabel, isEnglish) {
         if (albumFilterPath.isEmpty()) {
             indexedTracks
         } else {
@@ -1537,11 +1582,17 @@ fun PlayerLibraryScreen(
                 )
                 Text(
                     text = if (uiState.isScanning) {
-                        uiState.scanStatusMessage ?: "ライブラリをスキャン中..."
+                        uiState.scanStatusMessage ?: tr("ライブラリをスキャン中...", "Scanning library...")
                     } else if (uiState.usbDacName != null && uiState.usbPermissionGranted) {
-                        "${activeView.label} • ${uiState.tracks.size} 曲 • ${uiState.usbDacName}"
+                        tr(
+                            "${activeView.label} • ${uiState.tracks.size} 曲 • ${uiState.usbDacName}",
+                            "${activeView.label} • ${uiState.tracks.size} songs • ${uiState.usbDacName}"
+                        )
                     } else {
-                        "${activeView.label} • ${uiState.tracks.size} 曲"
+                        tr(
+                            "${activeView.label} • ${uiState.tracks.size} 曲",
+                            "${activeView.label} • ${uiState.tracks.size} songs"
+                        )
                     },
                     color = AurallisColors.Gold,
                     fontSize = 11.sp,
@@ -1562,7 +1613,7 @@ fun PlayerLibraryScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "← 戻る",
+                        text = tr("← 戻る", "← Back"),
                         color = AurallisColors.GoldBright,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -1619,14 +1670,14 @@ fun PlayerLibraryScreen(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
-                        text = "UPnP レンダラー稼働中（内蔵プレーヤー排他）",
+                        text = tr("UPnP レンダラー稼働中（内蔵プレーヤー排他）", "UPnP Renderer Active (Built-in Player Exclusive)"),
                         color = AurallisColors.Amber,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = uiState.upnpTrack?.let { "再生中: ${it.title}" }
-                            ?: "内蔵プレーヤーを使うには UPnP を停止してください",
+                        text = uiState.upnpTrack?.let { tr("再生中: ${it.title}", "Now Playing: ${it.title}") }
+                            ?: tr("内蔵プレーヤーを使うには UPnP を停止してください", "Stop UPnP to use the built-in player"),
                         color = AurallisColors.TextSecondary,
                         fontSize = 10.5.sp,
                         maxLines = 1,
@@ -1641,7 +1692,7 @@ fun PlayerLibraryScreen(
                     ),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text("UPnP 停止", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("UPnP 停止", "Stop UPnP"), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1651,7 +1702,7 @@ fun PlayerLibraryScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { libraryState.searchQuery = it },
-                placeholder = { Text("曲名・アルバム・アーティストで絞り込み", color = AurallisColors.TextMuted, fontSize = 13.sp) },
+                placeholder = { Text(tr("曲名・アルバム・アーティストで絞り込み", "Filter by song, album, or artist"), color = AurallisColors.TextMuted, fontSize = 13.sp) },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1680,7 +1731,10 @@ fun PlayerLibraryScreen(
             ) {
                 AurallisCard(title = "Aurallis Core Player") {
                     Text(
-                        text = "音楽ファイルがまだ読み込まれていません。\n下のボタンまたは左上の ≡ メニューから読み込んでください。",
+                        text = tr(
+                            "音楽ファイルがまだ読み込まれていません。\n下のボタンまたは左上の ≡ メニューから読み込んでください。",
+                            "No music files loaded yet.\nAdd a folder below or open the top-left ≡ menu."
+                        ),
                         color = AurallisColors.TextSecondary,
                         fontSize = 13.sp,
                         lineHeight = 20.sp
@@ -1694,7 +1748,7 @@ fun PlayerLibraryScreen(
                             contentColor = AurallisColors.BgChassis
                         )
                     ) {
-                        Text("音楽フォルダを選択（microSD / 内蔵）", fontWeight = FontWeight.Bold)
+                        Text(tr("音楽フォルダを選択（microSD / 内蔵）", "Select Music Folder (microSD / Internal)"), fontWeight = FontWeight.Bold)
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
@@ -1704,7 +1758,7 @@ fun PlayerLibraryScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             ServerIcon(color = AurallisColors.IceBlue, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("NAS / SMB 共有フォルダに接続", color = AurallisColors.IceBlue, fontWeight = FontWeight.SemiBold)
+                            Text(tr("NAS / SMB 共有フォルダに接続", "Connect to NAS / SMB Share"), color = AurallisColors.IceBlue, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
@@ -1712,7 +1766,7 @@ fun PlayerLibraryScreen(
                         onClick = onScanLibrary,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("端末ライブラリを自動スキャン", color = AurallisColors.TextPrimary)
+                        Text(tr("端末ライブラリを自動スキャン", "Auto-Scan Device Library"), color = AurallisColors.TextPrimary)
                     }
                 }
             }
@@ -1735,7 +1789,7 @@ fun PlayerLibraryScreen(
         } else if (liveSelectedArtist != null) {
             GroupTrackListView(
                 title = liveSelectedArtist.name,
-                subtitle = "${liveSelectedArtist.trackIndices.size} 曲",
+                subtitle = tr("${liveSelectedArtist.trackIndices.size} 曲", "${liveSelectedArtist.trackIndices.size} songs"),
                 coverTrack = liveSelectedArtist.coverTrack,
                 trackIndices = liveSelectedArtist.trackIndices,
                 tracks = uiState.tracks,
@@ -1946,19 +2000,23 @@ fun PlayerLibraryScreen(
                                                     modifier = Modifier.background(AurallisColors.BgDialog)
                                                 ) {
                                                     DropdownMenuItem(
-                                                        text = { Text("再生リストに追加", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                                        text = { Text(tr("再生リストに追加", "Add to Queue"), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                                                         onClick = {
                                                             albumCardMenuOpen = false
                                                             val added = AudioPlaybackEngine.addTracksToQueue(albumTracksForMenu)
                                                             Toast.makeText(
                                                                 context,
-                                                                if (added > 0) "再生リストに $added 曲を追加しました" else "すでに再生リストに入っています",
+                                                                if (added > 0) {
+                                                                    tr("再生リストに $added 曲を追加しました", "Added $added songs to Queue")
+                                                                } else {
+                                                                    tr("すでに再生リストに入っています", "Already in Queue")
+                                                                },
                                                                 Toast.LENGTH_SHORT
                                                             ).show()
                                                         }
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("プレイリストに追加...", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                                        text = { Text(tr("プレイリストに追加...", "Add to Playlist..."), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                                                         onClick = {
                                                             albumCardMenuOpen = false
                                                             addToPlaylistTracks = albumTracksForMenu
@@ -1967,7 +2025,7 @@ fun PlayerLibraryScreen(
                                                     )
                                                     if (canEditAlbumLocal) {
                                                         DropdownMenuItem(
-                                                            text = { Text("メタ情報を編集...", color = AurallisColors.GoldBright, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
+                                                            text = { Text(tr("メタ情報を編集...", "Edit Metadata..."), color = AurallisColors.GoldBright, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
                                                             onClick = {
                                                                 albumCardMenuOpen = false
                                                                 metadataEditTracks = albumTracksForMenu
@@ -2041,7 +2099,7 @@ fun PlayerLibraryScreen(
                                             )
                                             if (showTrackCount) {
                                                 Text(
-                                                    text = "${album.trackIndices.size}曲",
+                                                    text = tr("${album.trackIndices.size}曲", "${album.trackIndices.size} trk"),
                                                     color = AurallisColors.TextMuted,
                                                     fontSize = 10.sp
                                                 )
@@ -2074,7 +2132,7 @@ fun PlayerLibraryScreen(
                                     .padding(horizontal = 14.dp, vertical = 6.dp)
                             ) {
                                 Text(
-                                    text = "アルバム表示：${albumCols} 列",
+                                    text = tr("アルバム表示：${albumCols} 列", "Albums: $albumCols cols"),
                                     color = AurallisColors.GoldBright,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
@@ -2143,7 +2201,7 @@ fun PlayerLibraryScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${artist.trackIndices.size} 曲",
+                                                text = tr("${artist.trackIndices.size} 曲", "${artist.trackIndices.size} songs"),
                                                 color = AurallisColors.TextMuted,
                                                 fontSize = 11.sp
                                             )
@@ -2221,7 +2279,7 @@ fun PlayerLibraryScreen(
 
                 LibraryView.FOLDERS -> {
                     HierarchicalFolderView(
-                        rootLabel = uiState.savedFolderLabel ?: "ルート",
+                        rootLabel = uiState.savedFolderLabel ?: tr("ルート", "Root"),
                         currentPath = currentFolderPath,
                         folderListState = folderListState,
                         indexedTracks = indexedTracks,
@@ -2303,9 +2361,9 @@ fun PlayerLibraryScreen(
     // Create Playlist Dialog
     if (showCreatePlaylistDialog) {
         PlaylistNameDialog(
-            title = "新しいプレイリスト",
+            title = tr("新しいプレイリスト", "New Playlist"),
             initialName = "",
-            confirmLabel = "作成",
+            confirmLabel = tr("作成", "Create"),
             onDismiss = { showCreatePlaylistDialog = false },
             onConfirm = { name ->
                 AudioPlaybackEngine.createPlaylist(name)
@@ -2317,9 +2375,9 @@ fun PlayerLibraryScreen(
     // Rename Playlist Dialog
     renamePlaylistTarget?.let { target ->
         PlaylistNameDialog(
-            title = "プレイリスト名を変更",
+            title = tr("プレイリスト名を変更", "Rename Playlist"),
             initialName = target.name,
-            confirmLabel = "保存",
+            confirmLabel = tr("保存", "Save"),
             onDismiss = { renamePlaylistTarget = null },
             onConfirm = { name ->
                 AudioPlaybackEngine.renamePlaylist(target.id, name)
@@ -2333,8 +2391,8 @@ fun PlayerLibraryScreen(
         AlertDialog(
             onDismissRequest = { deletePlaylistTarget = null },
             containerColor = AurallisColors.BgDialog,
-            title = { Text("プレイリストを削除", color = AurallisColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
-            text = { Text("「${target.name}」を削除しますか？", color = AurallisColors.TextSecondary, fontSize = 13.sp) },
+            title = { Text(tr("プレイリストを削除", "Delete Playlist"), color = AurallisColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = { Text(tr("「${target.name}」を削除しますか？", "Delete \"${target.name}\"?"), color = AurallisColors.TextSecondary, fontSize = 13.sp) },
             confirmButton = {
                 TextButton(onClick = {
                     AudioPlaybackEngine.deletePlaylist(target.id)
@@ -2342,11 +2400,11 @@ fun PlayerLibraryScreen(
                         libraryState.selectedPlaylistId = null
                     }
                     deletePlaylistTarget = null
-                }) { Text("削除", color = AurallisColors.DangerRed, fontWeight = FontWeight.Bold) }
+                }) { Text(tr("削除", "Delete"), color = AurallisColors.DangerRed, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { deletePlaylistTarget = null }) {
-                    Text("キャンセル", color = AurallisColors.TextSecondary)
+                    Text(tr("キャンセル", "Cancel"), color = AurallisColors.TextSecondary)
                 }
             }
         )
@@ -2359,7 +2417,7 @@ fun PlayerLibraryScreen(
             containerColor = AurallisColors.BgDialog,
             title = {
                 Text(
-                    text = "M3U8 読込結果",
+                    text = tr("M3U8 読込結果", "M3U8 Import Result"),
                     color = AurallisColors.GoldBright,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
@@ -2368,14 +2426,20 @@ fun PlayerLibraryScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "「${report.playlistName}」：${report.matchedCount} / ${report.totalEntries} 曲が一致しました。",
+                        text = tr(
+                            "「${report.playlistName}」：${report.matchedCount} / ${report.totalEntries} 曲が一致しました。",
+                            "\"${report.playlistName}\": matched ${report.matchedCount} of ${report.totalEntries} songs."
+                        ),
                         color = AurallisColors.TextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     if (report.unmatchedLocations.isNotEmpty()) {
                         Text(
-                            text = "ライブラリ未登録のためスキップされた曲（${report.unmatchedLocations.size} 件）：",
+                            text = tr(
+                                "ライブラリ未登録のためスキップされた曲（${report.unmatchedLocations.size} 件）：",
+                                "Skipped songs not in library (${report.unmatchedLocations.size}):"
+                            ),
                             color = AurallisColors.Amber,
                             fontSize = 11.5.sp
                         )
@@ -2383,7 +2447,7 @@ fun PlayerLibraryScreen(
                             "• " + it.replace('\\', '/').substringAfterLast('/')
                         }
                         val suffix = if (report.unmatchedLocations.size > 6) {
-                            "\n…他 ${report.unmatchedLocations.size - 6} 件"
+                            tr("\n…他 ${report.unmatchedLocations.size - 6} 件", "\n...and ${report.unmatchedLocations.size - 6} more")
                         } else ""
                         Text(
                             text = preview + suffix,
@@ -2412,7 +2476,7 @@ fun PlayerLibraryScreen(
             text = { Text(message, color = AurallisColors.TextSecondary, fontSize = 12.5.sp) },
             confirmButton = {
                 TextButton(onClick = { m3uMessageDialog = null }) {
-                    Text("閉じる", color = AurallisColors.GoldBright)
+                    Text(tr("閉じる", "Close"), color = AurallisColors.GoldBright)
                 }
             }
         )
@@ -2478,7 +2542,7 @@ private fun AlbumFolderFilterBar(
     }
 
     val currentLabel = if (selectedPath.isEmpty()) {
-        "すべてのフォルダ"
+        tr("すべてのフォルダ", "All Folders")
     } else {
         selectedPath.joinToString(" / ")
     }
@@ -2523,7 +2587,7 @@ private fun AlbumFolderFilterBar(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "← 戻る",
+                        text = tr("← 戻る", "← Back"),
                         color = AurallisColors.GoldBright,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -2583,14 +2647,14 @@ private fun AlbumFolderFilterBar(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "すべてのフォルダ",
+                        text = tr("すべてのフォルダ", "All Folders"),
                         color = if (selectedPath.isEmpty()) AurallisColors.GoldBright else AurallisColors.TextPrimary,
                         fontSize = 12.5.sp,
                         fontWeight = if (selectedPath.isEmpty()) FontWeight.Bold else FontWeight.Medium,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "${totalTrackCount}曲",
+                        text = tr("${totalTrackCount}曲", "$totalTrackCount trk"),
                         color = AurallisColors.TextMuted,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace
@@ -2697,7 +2761,7 @@ private fun AlbumFolderTreeRow(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "${node.trackCount}曲",
+                text = tr("${node.trackCount}曲", "${node.trackCount} trk"),
                 color = AurallisColors.TextMuted,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
@@ -2809,7 +2873,7 @@ private fun HierarchicalFolderView(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "このフォルダの曲 (${directTracks.size})",
+                                text = tr("このフォルダの曲 (${directTracks.size})", "Songs in Folder (${directTracks.size})"),
                                 color = AurallisColors.TextMuted,
                                 fontSize = 11.sp
                             )
@@ -2827,7 +2891,7 @@ private fun HierarchicalFolderView(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     PlayIcon(color = AurallisColors.BgChassis, modifier = Modifier.size(12.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("フォルダを再生", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                    Text(tr("フォルダを再生", "Play Folder"), fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -2866,7 +2930,11 @@ private fun HierarchicalFolderView(
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        val meta = if (subDirCount > 0) "${subDirCount}F/${entries.size}曲" else "${entries.size}曲"
+                        val meta = if (subDirCount > 0) {
+                            tr("${subDirCount}F/${entries.size}曲", "${subDirCount}F/${entries.size}T")
+                        } else {
+                            tr("${entries.size}曲", "${entries.size} trk")
+                        }
                         Text(text = meta, color = AurallisColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("›", color = AurallisColors.GoldDim, fontSize = 16.sp)
@@ -2993,19 +3061,23 @@ private fun AlbumDetailView(
                             modifier = Modifier.background(AurallisColors.BgDialog)
                         ) {
                             DropdownMenuItem(
-                                text = { Text("再生リストに追加", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                text = { Text(tr("再生リストに追加", "Add to Queue"), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                                 onClick = {
                                     albumHeaderMenuOpen = false
                                     val added = AudioPlaybackEngine.addTracksToQueue(albumTracksAll)
                                     Toast.makeText(
                                         context,
-                                        if (added > 0) "再生リストに $added 曲を追加しました" else "すでに再生リストに入っています",
+                                        if (added > 0) {
+                                            tr("再生リストに $added 曲を追加しました", "Added $added songs to Queue")
+                                        } else {
+                                            tr("すでに再生リストに入っています", "Already in Queue")
+                                        },
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("プレイリストに追加...", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                text = { Text(tr("プレイリストに追加...", "Add to Playlist..."), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                                 onClick = {
                                     albumHeaderMenuOpen = false
                                     onOpenAddToPlaylist(albumTracksAll, album.name)
@@ -3013,7 +3085,7 @@ private fun AlbumDetailView(
                             )
                             if (canEditAlbumLocal) {
                                 DropdownMenuItem(
-                                    text = { Text("メタ情報を編集...", color = AurallisColors.GoldBright, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
+                                    text = { Text(tr("メタ情報を編集...", "Edit Metadata..."), color = AurallisColors.GoldBright, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
                                     onClick = {
                                         albumHeaderMenuOpen = false
                                         onOpenEditMetadata(albumTracksAll, true, album.name)
@@ -3042,7 +3114,7 @@ private fun AlbumDetailView(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${album.trackIndices.size} 曲",
+                        text = tr("${album.trackIndices.size} 曲", "${album.trackIndices.size} songs"),
                         color = AurallisColors.Gold,
                         fontSize = 11.sp
                     )
@@ -3062,7 +3134,7 @@ private fun AlbumDetailView(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             PlayIcon(color = AurallisColors.BgChassis, modifier = Modifier.size(13.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("先頭から再生", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(tr("先頭から再生", "Play All"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -3128,7 +3200,7 @@ private fun GroupTrackListView(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         PlayIcon(color = AurallisColors.BgChassis, modifier = Modifier.size(12.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("再生", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(tr("再生", "Play"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
@@ -3175,7 +3247,7 @@ private fun PlaylistListView(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "${playlists.size} 件のプレイリスト",
+                text = tr("${playlists.size} 件のプレイリスト", "${playlists.size} Playlists"),
                 color = AurallisColors.TextMuted,
                 fontSize = 11.sp
             )
@@ -3193,7 +3265,7 @@ private fun PlaylistListView(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "M3U8 読込",
+                        text = tr("M3U8 読込", "Import M3U8"),
                         color = AurallisColors.GoldBright,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.5.sp
@@ -3207,7 +3279,7 @@ private fun PlaylistListView(
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Text("＋ 新規作成", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(tr("＋ 新規作成", "+ New"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             }
         }
@@ -3269,9 +3341,12 @@ private fun PlaylistListView(
                             val m3uTag = if (!pl.linkedM3uUri.isNullOrBlank()) " • M3U8" else ""
                             Text(
                                 text = if (pl.isFavorites) {
-                                    "${pl.trackKeys.size} 曲 • 常駐（新着順／順序変更可）$m3uTag"
+                                    tr(
+                                        "${pl.trackKeys.size} 曲 • 常駐（新着順／順序変更可）$m3uTag",
+                                        "${pl.trackKeys.size} songs • Pinned (Newest / Reorderable)$m3uTag"
+                                    )
                                 } else {
-                                    "${pl.trackKeys.size} 曲$m3uTag"
+                                    tr("${pl.trackKeys.size} 曲$m3uTag", "${pl.trackKeys.size} songs$m3uTag")
                                 },
                                 color = AurallisColors.TextMuted,
                                 fontSize = 11.sp
@@ -3293,7 +3368,7 @@ private fun PlaylistListView(
                                 modifier = Modifier.background(AurallisColors.BgCard)
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("曲の順序を変更・編集", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                    text = { Text(tr("曲の順序を変更・編集", "Reorder / Edit Tracks"), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                                     onClick = {
                                         menuExpanded = false
                                         onOpenPlaylist(pl, true)
@@ -3301,7 +3376,7 @@ private fun PlaylistListView(
                                 )
                                 if (!pl.linkedM3uUri.isNullOrBlank()) {
                                     DropdownMenuItem(
-                                        text = { Text("M3U8 に上書き保存", color = AurallisColors.GoldBright, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
+                                        text = { Text(tr("M3U8 に上書き保存", "Overwrite M3U8"), color = AurallisColors.GoldBright, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
                                         onClick = {
                                             menuExpanded = false
                                             onSaveM3u(pl)
@@ -3309,14 +3384,14 @@ private fun PlaylistListView(
                                     )
                                 }
                                 DropdownMenuItem(
-                                    text = { Text("M3U8 を出力・保存...", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                    text = { Text(tr("M3U8 を出力・保存...", "Export M3U8..."), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                                     onClick = {
                                         menuExpanded = false
                                         onExportM3u(pl)
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("M3U8 から曲を追加読込...", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                    text = { Text(tr("M3U8 から曲を追加読込...", "Append from M3U8..."), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                                     onClick = {
                                         menuExpanded = false
                                         onImportM3uInto(pl)
@@ -3324,28 +3399,28 @@ private fun PlaylistListView(
                                 )
                                 if (!pl.isFavorites) {
                                     DropdownMenuItem(
-                                        text = { Text("プレイリストを上へ移動", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                        text = { Text(tr("プレイリストを上へ移動", "Move Playlist Up"), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                                         onClick = {
                                             menuExpanded = false
                                             AudioPlaybackEngine.movePlaylistOrder(pl.id, -1)
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("プレイリストを下へ移動", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                        text = { Text(tr("プレイリストを下へ移動", "Move Playlist Down"), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                                         onClick = {
                                             menuExpanded = false
                                             AudioPlaybackEngine.movePlaylistOrder(pl.id, +1)
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("名前を変更", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                                        text = { Text(tr("名前を変更", "Rename"), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                                         onClick = {
                                             menuExpanded = false
                                             onRenamePlaylist(pl)
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("削除", color = AurallisColors.DangerRed, fontSize = 13.sp) },
+                                        text = { Text(tr("削除", "Delete"), color = AurallisColors.DangerRed, fontSize = 13.sp) },
                                         onClick = {
                                             menuExpanded = false
                                             onDeletePlaylist(pl)
@@ -3431,7 +3506,11 @@ private fun PlaylistDetailView(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (hasLinkedM3u) "${resolvedEntries.size} 曲 • M3U8 連携済" else "${resolvedEntries.size} 曲",
+                            text = if (hasLinkedM3u) {
+                                tr("${resolvedEntries.size} 曲 • M3U8 連携済", "${resolvedEntries.size} songs • M3U8 Linked")
+                            } else {
+                                tr("${resolvedEntries.size} 曲", "${resolvedEntries.size} songs")
+                            },
                             color = AurallisColors.Gold,
                             fontSize = 11.5.sp
                         )
@@ -3441,7 +3520,7 @@ private fun PlaylistDetailView(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = if (editing) "完了" else "順序変更",
+                            text = if (editing) tr("完了", "Done") else tr("順序変更", "Reorder"),
                             color = if (editing) AurallisColors.GoldBright else AurallisColors.TextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -3457,7 +3536,7 @@ private fun PlaylistDetailView(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             PlayIcon(color = AurallisColors.BgChassis, modifier = Modifier.size(12.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("再生", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(tr("再生", "Play"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -3485,7 +3564,7 @@ private fun PlaylistDetailView(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (hasLinkedM3u) "M3U8 上書き保存" else "M3U8 保存",
+                            text = if (hasLinkedM3u) tr("M3U8 上書き保存", "Save M3U8") else tr("M3U8 保存", "Save M3U8"),
                             color = AurallisColors.GoldBright,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -3504,7 +3583,7 @@ private fun PlaylistDetailView(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "M3U8 出力",
+                            text = tr("M3U8 出力", "Export M3U8"),
                             color = AurallisColors.TextPrimary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -3523,7 +3602,7 @@ private fun PlaylistDetailView(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "M3U8 追加読込",
+                            text = tr("M3U8 追加読込", "Append M3U8"),
                             color = AurallisColors.TextPrimary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -3546,9 +3625,15 @@ private fun PlaylistDetailView(
                 ) {
                     Text(
                         text = if (playlist.isFavorites) {
-                            "お気に入りの曲がまだありません。\n曲やアルバムのハートマークから追加できます。"
+                            tr(
+                                "お気に入りの曲がまだありません。\n曲やアルバムのハートマークから追加できます。",
+                                "No favorite songs yet.\nTap the heart icon on any song or album to add it."
+                            )
                         } else {
-                            "このプレイリストにはまだ曲がありません。\n曲やアルバムの ⋮ メニューから追加できます。"
+                            tr(
+                                "このプレイリストにはまだ曲がありません。\n曲やアルバムの ⋮ メニューから追加できます。",
+                                "This playlist is empty.\nUse the ⋮ menu on any song or album to add tracks."
+                            )
                         },
                         color = AurallisColors.TextMuted,
                         fontSize = 12.sp,
@@ -3653,7 +3738,7 @@ private fun AddToPlaylistDialog(
         containerColor = AurallisColors.BgDialog,
         title = {
             Column {
-                Text("プレイリストに追加", color = AurallisColors.GoldBright, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(tr("プレイリストに追加", "Add to Playlist"), color = AurallisColors.GoldBright, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Text(title, color = AurallisColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
@@ -3680,14 +3765,14 @@ private fun AddToPlaylistDialog(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(pl.name, color = AurallisColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
-                        Text("${pl.trackKeys.size}曲", color = AurallisColors.TextMuted, fontSize = 11.sp)
+                        Text(tr("${pl.trackKeys.size}曲", "${pl.trackKeys.size} songs"), color = AurallisColors.TextMuted, fontSize = 11.sp)
                     }
                 }
                 HorizontalDivider(color = AurallisColors.BorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
-                    placeholder = { Text("新しいプレイリスト名", color = AurallisColors.TextMuted, fontSize = 12.sp) },
+                    placeholder = { Text(tr("新しいプレイリスト名", "New playlist name"), color = AurallisColors.TextMuted, fontSize = 12.sp) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = AurallisColors.Gold,
@@ -3704,12 +3789,12 @@ private fun AddToPlaylistDialog(
                 enabled = newName.trim().isNotEmpty(),
                 onClick = { onCreateAndAdd(newName.trim()) }
             ) {
-                Text("新規作成して追加", color = if (newName.trim().isNotEmpty()) AurallisColors.GoldBright else AurallisColors.TextDisabled, fontWeight = FontWeight.Bold)
+                Text(tr("新規作成して追加", "Create & Add"), color = if (newName.trim().isNotEmpty()) AurallisColors.GoldBright else AurallisColors.TextDisabled, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("閉じる", color = AurallisColors.TextSecondary)
+                Text(tr("閉じる", "Close"), color = AurallisColors.TextSecondary)
             }
         }
     )
@@ -3732,7 +3817,7 @@ private fun PlaylistNameDialog(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                placeholder = { Text("プレイリスト名を入力", color = AurallisColors.TextMuted, fontSize = 12.sp) },
+                placeholder = { Text(tr("プレイリスト名を入力", "Enter playlist name"), color = AurallisColors.TextMuted, fontSize = 12.sp) },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = AurallisColors.Gold,
@@ -3753,7 +3838,7 @@ private fun PlaylistNameDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("キャンセル", color = AurallisColors.TextSecondary)
+                Text(tr("キャンセル", "Cancel"), color = AurallisColors.TextSecondary)
             }
         }
     )
@@ -3802,14 +3887,14 @@ private fun LocalMetadataEditorDialog(
         title = {
             Column {
                 Text(
-                    text = if (isAlbumMode) "アルバムのメタ情報を編集" else "曲のメタ情報を編集",
+                    text = if (isAlbumMode) tr("アルバムのメタ情報を編集", "Edit Album Metadata") else tr("曲のメタ情報を編集", "Edit Track Metadata"),
                     color = AurallisColors.TextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
                 if (isAlbumMode) {
                     Text(
-                        text = "${editable.size} 曲（空欄のままの項目は変更しません）",
+                        text = tr("${editable.size} 曲（空欄のままの項目は変更しません）", "${editable.size} songs (blank fields stay unchanged)"),
                         color = AurallisColors.TextMuted,
                         fontSize = 11.sp
                     )
@@ -3827,7 +3912,7 @@ private fun LocalMetadataEditorDialog(
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it },
-                        label = { Text("タイトル", fontSize = 11.sp) },
+                        label = { Text(tr("タイトル", "Title"), fontSize = 11.sp) },
                         singleLine = true,
                         enabled = !saving,
                         modifier = Modifier.fillMaxWidth(),
@@ -3837,7 +3922,7 @@ private fun LocalMetadataEditorDialog(
                 OutlinedTextField(
                     value = artist,
                     onValueChange = { artist = it },
-                    label = { Text("アーティスト", fontSize = 11.sp) },
+                    label = { Text(tr("アーティスト", "Artist"), fontSize = 11.sp) },
                     singleLine = true,
                     enabled = !saving,
                     modifier = Modifier.fillMaxWidth(),
@@ -3846,7 +3931,7 @@ private fun LocalMetadataEditorDialog(
                 OutlinedTextField(
                     value = album,
                     onValueChange = { album = it },
-                    label = { Text("アルバム", fontSize = 11.sp) },
+                    label = { Text(tr("アルバム", "Album"), fontSize = 11.sp) },
                     singleLine = true,
                     enabled = !saving,
                     modifier = Modifier.fillMaxWidth(),
@@ -3855,7 +3940,7 @@ private fun LocalMetadataEditorDialog(
                 OutlinedTextField(
                     value = albumArtist,
                     onValueChange = { albumArtist = it },
-                    label = { Text("アルバムアーティスト", fontSize = 11.sp) },
+                    label = { Text(tr("アルバムアーティスト", "Album Artist"), fontSize = 11.sp) },
                     singleLine = true,
                     enabled = !saving,
                     modifier = Modifier.fillMaxWidth(),
@@ -3869,7 +3954,7 @@ private fun LocalMetadataEditorDialog(
                         OutlinedTextField(
                             value = trackNum,
                             onValueChange = { s -> trackNum = s.filter { it.isDigit() }.take(4) },
-                            label = { Text("トラック", fontSize = 11.sp) },
+                            label = { Text(tr("トラック", "Track"), fontSize = 11.sp) },
                             singleLine = true,
                             enabled = !saving,
                             modifier = Modifier.weight(1f),
@@ -3878,7 +3963,7 @@ private fun LocalMetadataEditorDialog(
                         OutlinedTextField(
                             value = discNum,
                             onValueChange = { s -> discNum = s.filter { it.isDigit() }.take(3) },
-                            label = { Text("ディスク", fontSize = 11.sp) },
+                            label = { Text(tr("ディスク", "Disc"), fontSize = 11.sp) },
                             singleLine = true,
                             enabled = !saving,
                             modifier = Modifier.weight(1f),
@@ -3893,7 +3978,7 @@ private fun LocalMetadataEditorDialog(
                     OutlinedTextField(
                         value = year,
                         onValueChange = { year = it.take(10) },
-                        label = { Text("年", fontSize = 11.sp) },
+                        label = { Text(tr("年", "Year"), fontSize = 11.sp) },
                         singleLine = true,
                         enabled = !saving,
                         modifier = Modifier.weight(1f),
@@ -3902,7 +3987,7 @@ private fun LocalMetadataEditorDialog(
                     OutlinedTextField(
                         value = genre,
                         onValueChange = { genre = it },
-                        label = { Text("ジャンル", fontSize = 11.sp) },
+                        label = { Text(tr("ジャンル", "Genre"), fontSize = 11.sp) },
                         singleLine = true,
                         enabled = !saving,
                         modifier = Modifier.weight(1f),
@@ -3939,12 +4024,12 @@ private fun LocalMetadataEditorDialog(
                     onSave(req) { saving = false }
                 }
             ) {
-                Text(if (saving) "保存中..." else "保存", color = AurallisColors.GoldBright, fontWeight = FontWeight.Bold)
+                Text(if (saving) tr("保存中...", "Saving...") else tr("保存", "Save"), color = AurallisColors.GoldBright, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(enabled = !saving, onClick = onDismiss) {
-                Text("キャンセル", color = AurallisColors.TextSecondary)
+                Text(tr("キャンセル", "Cancel"), color = AurallisColors.TextSecondary)
             }
         }
     )
@@ -4073,19 +4158,19 @@ private fun TrackRowItem(
                     modifier = Modifier.background(AurallisColors.BgDialog)
                 ) {
                     DropdownMenuItem(
-                        text = { Text("再生リストに追加", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                        text = { Text(tr("再生リストに追加", "Add to Queue"), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                         onClick = {
                             rowMenuExpanded = false
                             val added = AudioPlaybackEngine.addTracksToQueue(listOf(track))
                             Toast.makeText(
                                 context,
-                                if (added > 0) "再生リストに追加しました" else "すでに再生リストに入っています",
+                                if (added > 0) tr("再生リストに追加しました", "Added to Queue") else tr("すでに再生リストに入っています", "Already in Queue"),
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("プレイリストに追加...", color = AurallisColors.TextPrimary, fontSize = 13.sp) },
+                        text = { Text(tr("プレイリストに追加...", "Add to Playlist..."), color = AurallisColors.TextPrimary, fontSize = 13.sp) },
                         onClick = {
                             rowMenuExpanded = false
                             onMoreClick()
@@ -4093,7 +4178,7 @@ private fun TrackRowItem(
                     )
                     if (onEditMetadata != null) {
                         DropdownMenuItem(
-                            text = { Text("メタ情報を編集...", color = AurallisColors.GoldBright, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
+                            text = { Text(tr("メタ情報を編集...", "Edit Metadata..."), color = AurallisColors.GoldBright, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
                             onClick = {
                                 rowMenuExpanded = false
                                 onEditMetadata()
@@ -4424,11 +4509,11 @@ fun NowPlayingFullScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = horizontalPad, vertical = verticalPad),
+                    .padding(vertical = verticalPad),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 // 1. TOP BAR (always reserved & never clipped; title dead-centered even with 2 right-side buttons)
-                Box(modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPad)) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -4456,7 +4541,7 @@ fun NowPlayingFullScreen(
                         if (uiState.rtSpeed > 0.01) {
                             val sp = String.format("%.2fx", uiState.rtSpeed)
                             Text(
-                                text = if (uiState.bitPerfectActive) "USB 直接 • $sp" else "標準出力 • $sp",
+                                text = if (uiState.bitPerfectActive) tr("USB 直接 • $sp", "USB Direct • $sp") else tr("標準出力 • $sp", "Standard • $sp"),
                                 color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.TextMuted,
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace
@@ -4555,7 +4640,7 @@ fun NowPlayingFullScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .weight(1f)
-                                        .padding(vertical = 8.dp),
+                                        .padding(horizontal = horizontalPad, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(20.dp)
                                 ) {
@@ -4609,7 +4694,7 @@ fun NowPlayingFullScreen(
                                 }
                             } else {
                                 // Portrait & Square / Foldable (e.g. Galaxy Fold 1:1):
-                                // Reserve top bar & full bottom controls FIRST; artwork scales cleanly inside remaining weight(1f) area!
+                                // Full-bleed BoxWithConstraints inside HorizontalPager gives ~28dp shadow headroom on all sides!
                                 BoxWithConstraints(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -4617,10 +4702,11 @@ fun NowPlayingFullScreen(
                                         .padding(vertical = if (isCompactHeight) 4.dp else 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    val maxArtCap = if (maxWidth > 520.dp) 460.dp else maxWidth * 0.96f
-                                    val artSize = minOf(maxWidth * 0.96f, maxHeight, maxArtCap).coerceAtLeast(88.dp)
+                                    val innerW = (maxWidth - horizontalPad * 2).coerceAtLeast(88.dp)
+                                    val maxArtCap = if (innerW > 520.dp) 460.dp else innerW * 0.94f
+                                    val artSize = minOf(innerW * 0.94f, (maxHeight - 16.dp).coerceAtLeast(88.dp), maxArtCap).coerceAtLeast(88.dp)
                                     val expandDetail = showSignalDetail && artSize < 260.dp
-                                    val detailW = if (expandDetail) minOf(maxWidth * 0.94f, 440.dp) else artSize
+                                    val detailW = if (expandDetail) minOf(innerW * 0.96f, 440.dp) else artSize
                                     val detailH = if (expandDetail) maxHeight.coerceAtLeast(artSize) else artSize
                                     NowPlayingArtworkCard(
                                         track = track,
@@ -4648,6 +4734,7 @@ fun NowPlayingFullScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .padding(horizontal = horizontalPad)
                                         .widthIn(max = 520.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
@@ -4684,13 +4771,19 @@ fun NowPlayingFullScreen(
                             }
                         }
                     } else {
-                        NowPlayingQueuePage(
-                            uiState = uiState,
-                            onSelectTrack = { pos -> AudioPlaybackEngine.playQueueItemAt(pos) },
-                            onMoveUp = { pos -> AudioPlaybackEngine.moveQueueItem(pos, pos - 1) },
-                            onMoveDown = { pos -> AudioPlaybackEngine.moveQueueItem(pos, pos + 1) },
-                            onRemoveAt = { pos -> AudioPlaybackEngine.removeQueueItemAt(pos) }
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = horizontalPad)
+                        ) {
+                            NowPlayingQueuePage(
+                                uiState = uiState,
+                                onSelectTrack = { pos -> AudioPlaybackEngine.playQueueItemAt(pos) },
+                                onMoveUp = { pos -> AudioPlaybackEngine.moveQueueItem(pos, pos - 1) },
+                                onMoveDown = { pos -> AudioPlaybackEngine.moveQueueItem(pos, pos + 1) },
+                                onRemoveAt = { pos -> AudioPlaybackEngine.removeQueueItemAt(pos) }
+                            )
+                        }
                     }
                 }
             }
@@ -4741,10 +4834,10 @@ fun NowPlayingFullScreen(
 
                 // 1. Digital Volume
                 AurallisCard(
-                    title = "音量",
+                    title = tr("音量", "Volume"),
                     trailing = {
                         Text(
-                            text = "上限 ${String.format("%.1f", settings.maxVolumeDb)} dB",
+                            text = tr("上限 ${String.format("%.1f", settings.maxVolumeDb)} dB", "Max ${String.format("%.1f", settings.maxVolumeDb)} dB"),
                             color = AurallisColors.Amber,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
@@ -4789,7 +4882,7 @@ fun NowPlayingFullScreen(
                             OutlinedButton(
                                 onClick = { AudioPlaybackEngine.updateVolume(settings.volumeDb, !settings.muted) },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) { Text(if (settings.muted) "解除" else "ミュート", fontSize = 11.sp, color = AurallisColors.TextPrimary) }
+                            ) { Text(if (settings.muted) tr("解除", "Unmute") else tr("ミュート", "Mute"), fontSize = 11.sp, color = AurallisColors.TextPrimary) }
                         }
                     }
                     SafeVolumeBar(
@@ -4808,7 +4901,7 @@ fun NowPlayingFullScreen(
                     accent = AurallisColors.Amber,
                     trailing = {
                         Text(
-                            text = "詳細へ ›",
+                            text = tr("詳細へ ›", "Details ›"),
                             color = AurallisColors.Gold,
                             fontSize = 11.sp,
                             modifier = Modifier.clickable {
@@ -4876,7 +4969,7 @@ fun NowPlayingFullScreen(
                                             text = when (topo) {
                                                 OrganicTopology.WARM -> "SET"
                                                 OrganicTopology.RICH -> "POWER"
-                                                OrganicTopology.CLASS_A -> "純A級"
+                                                OrganicTopology.CLASS_A -> tr("純A級", "Class A")
                                             },
                                             color = if (sel && org.enabled) AurallisColors.Amber else AurallisColors.TextSecondary,
                                             fontSize = 11.sp,
@@ -4896,7 +4989,7 @@ fun NowPlayingFullScreen(
                     accent = AurallisColors.IceBlue,
                     trailing = {
                         Text(
-                            text = "詳細へ ›",
+                            text = tr("詳細へ ›", "Details ›"),
                             color = AurallisColors.Gold,
                             fontSize = 11.sp,
                             modifier = Modifier.clickable {
@@ -4919,7 +5012,7 @@ fun NowPlayingFullScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (pre.peqEnabled) "12バンド PEQ ON" else "12バンド PEQ OFF",
+                                text = if (pre.peqEnabled) tr("12バンド PEQ ON", "12-Band PEQ ON") else tr("12バンド PEQ OFF", "12-Band PEQ OFF"),
                                 color = if (pre.peqEnabled) AurallisColors.IceBlue else AurallisColors.TextMuted,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -4980,12 +5073,12 @@ fun NowPlayingFullScreen(
                 onDismiss = { addToPlaylistTarget = null },
                 onSelectPlaylist = { pl ->
                     AudioPlaybackEngine.addTracksToPlaylist(pl.id, listOf(target))
-                    Toast.makeText(context, "「${pl.name}」に追加しました", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, tr("「${pl.name}」に追加しました", "Added to \"${pl.name}\""), Toast.LENGTH_SHORT).show()
                     addToPlaylistTarget = null
                 },
                 onCreateAndAdd = { newName ->
                     AudioPlaybackEngine.createPlaylist(newName, listOf(target))
-                    Toast.makeText(context, "「$newName」を作成して追加しました", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, tr("「$newName」を作成して追加しました", "Created \"$newName\" and added track"), Toast.LENGTH_SHORT).show()
                     addToPlaylistTarget = null
                 }
             )
@@ -5015,11 +5108,49 @@ private fun NowPlayingArtworkCard(
     val boxH = if (showSignalDetail) detailHeight else artSize
     val corner = if (artSize >= 180.dp) 18.dp else 12.dp
 
+    val isLight = settings.lightMode
     Box(
         modifier = Modifier
             .width(boxW)
             .height(boxH)
-            .shadow(22.dp, RoundedCornerShape(corner), ambientColor = AurallisColors.Gold, spotColor = Color.Black)
+            .drawBehind {
+                val radiusPx = corner.toPx()
+                val baseShadowColor = Color(0xFF1A1510)
+                drawIntoCanvas { canvas ->
+                    // Soft ambient diffuse shadow (zero harsh edges or vertical clipping)
+                    val ambientPaint = Paint().apply {
+                        isAntiAlias = true
+                        color = baseShadowColor.copy(alpha = if (isLight) 0.22f else 0.48f).toArgb()
+                        maskFilter = BlurMaskFilter(18.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
+                    }
+                    val ambientDy = 7.dp.toPx()
+                    canvas.nativeCanvas.drawRoundRect(
+                        0f,
+                        ambientDy,
+                        size.width,
+                        size.height + ambientDy,
+                        radiusPx,
+                        radiusPx,
+                        ambientPaint
+                    )
+                    // Subtle closer contact shadow for natural depth
+                    val contactPaint = Paint().apply {
+                        isAntiAlias = true
+                        color = baseShadowColor.copy(alpha = if (isLight) 0.11f else 0.28f).toArgb()
+                        maskFilter = BlurMaskFilter(6.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
+                    }
+                    val contactDy = 3.dp.toPx()
+                    canvas.nativeCanvas.drawRoundRect(
+                        1.dp.toPx(),
+                        contactDy,
+                        size.width - 1.dp.toPx(),
+                        size.height + contactDy,
+                        radiusPx,
+                        radiusPx,
+                        contactPaint
+                    )
+                }
+            }
             .clip(RoundedCornerShape(corner))
             .clickable(enabled = !showRta && !showLyrics) { onToggleDetail() },
         contentAlignment = Alignment.Center
@@ -5078,15 +5209,15 @@ private fun NowPlayingArtworkCard(
                 if (pre.peqEnabled) add("PEQ ON (${activePeqBands}B, Pre ${String.format("%+.1f", pre.peqPreampDb)}dB)")
                 if (pre.crossfeedLevel > 0) add("${if (pre.crossfeedMode == 1) "ITD" else "BS2B"} Lv.${pre.crossfeedLevel}")
                 if (pre.loudnessEnabled) add("ISO226")
-                if (pre.loudnessNormEnabled) add("${if (pre.loudnessNormMode == LoudnessNormMode.TRACK) "Norm曲" else "Norm動"} ${pre.loudnessNormTargetLufs.roundToInt()}LUFS")
-                if (pre.nosSincComp) add("NOS補償")
-                if (pre.invertPolarity) add("極性反転")
+                if (pre.loudnessNormEnabled) add("${if (pre.loudnessNormMode == LoudnessNormMode.TRACK) tr("Norm曲", "Norm Trk") else tr("Norm動", "Norm Dyn")} ${pre.loudnessNormTargetLufs.roundToInt()}LUFS")
+                if (pre.nosSincComp) add(tr("NOS補償", "NOS Comp"))
+                if (pre.invertPolarity) add(tr("極性反転", "Inv Phase"))
                 if (abs(pre.balanceDb) > 0.05) add("Bal ${String.format("%+.1f", pre.balanceDb)}dB")
             }
             val preSummary = if (preParts.isEmpty()) "Bypass" else preParts.joinToString(" • ")
             val org = settings.organic
             val orgSummary = if (org.enabled) {
-                "${org.topology.pcTitle} (D:${org.drive.toInt()} I:${org.iron.toInt()} H:${org.harmonic.toInt()} ${if (org.voicing) "質感ON" else "Flat"})"
+                "${org.topology.pcTitle} (D:${org.drive.toInt()} I:${org.iron.toInt()} H:${org.harmonic.toInt()} ${if (org.voicing) tr("質感ON", "Voice ON") else "Flat"})"
             } else {
                 "Bypass"
             }
@@ -5108,14 +5239,14 @@ private fun NowPlayingArtworkCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "出力・DSP 詳細",
+                        text = tr("出力・DSP 詳細", "Output & DSP Details"),
                         color = AurallisColors.TextPrimary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 0.4.sp
                     )
                     Text(
-                        text = if (uiState.bitPerfectActive) "USB 直接" else "標準出力",
+                        text = if (uiState.bitPerfectActive) tr("USB 直接", "USB Direct") else tr("標準出力", "Standard"),
                         color = if (uiState.bitPerfectActive) AurallisColors.Emerald else AurallisColors.Gold,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -5124,7 +5255,7 @@ private fun NowPlayingArtworkCard(
                 }
                 HorizontalDivider(color = AurallisColors.BorderSubtle)
                 if (track?.isSmb == true) {
-                    SignalDetailLine("SOURCE", "SMB2/3 (8MB 先読みキャッシュ)")
+                    SignalDetailLine("SOURCE", tr("SMB2/3 (8MB 先読みキャッシュ)", "SMB2/3 (8MB Read-Ahead Cache)"))
                 }
                 SignalDetailLine("INPUT", uiState.inputInfo)
                 if (uiState.inputBitrateInfo.isNotBlank()) {
@@ -5137,7 +5268,7 @@ private fun NowPlayingArtworkCard(
                 SignalDetailLine("PRE-DSP", preSummary)
                 SignalDetailLine(
                     "VOLUME",
-                    "${if (settings.muted) "MUTED" else String.format("%.1f dB", settings.volumeDb)} (上限 ${String.format("%.1f", settings.maxVolumeDb)} dB)"
+                    "${if (settings.muted) "MUTED" else String.format("%.1f dB", settings.volumeDb)} (${tr("上限", "Max")} ${String.format("%.1f", settings.maxVolumeDb)} dB)"
                 )
                 SignalDetailLine(
                     "HEADROOM",
@@ -5155,7 +5286,7 @@ private fun NowPlayingArtworkCard(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "タップしてジャケットに戻る",
+                    text = tr("タップしてジャケットに戻る", "Tap to return to artwork"),
                     color = AurallisColors.TextMuted,
                     fontSize = 10.sp,
                     textAlign = TextAlign.Center,
@@ -5245,7 +5376,7 @@ private fun NowPlayingLyricsOverlay(
                         modifier = Modifier.size(26.dp)
                     )
                     Text(
-                        text = "歌詞を取得中...",
+                        text = tr("歌詞を取得中...", "Fetching lyrics..."),
                         color = AurallisColors.TextSecondary,
                         fontSize = 12.sp
                     )
@@ -5306,7 +5437,7 @@ private fun NowPlayingLyricsOverlay(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "歌詞が見つかりませんでした",
+                        text = tr("歌詞が見つかりませんでした", "Lyrics not found"),
                         color = AurallisColors.TextSecondary,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center
@@ -5315,7 +5446,7 @@ private fun NowPlayingLyricsOverlay(
                         onClick = { retryNonce++ },
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                     ) {
-                        Text("再取得", color = AurallisColors.GoldBright, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(tr("再取得", "Retry"), color = AurallisColors.GoldBright, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -5370,14 +5501,14 @@ private fun NowPlayingRtaEqOverlay(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val quickLabel = when {
-                !pre.peqEnabled -> "かんたん: OFF"
-                activeQuickName != null -> "かんたん: $activeQuickName"
-                else -> "かんたんEQ"
+                !pre.peqEnabled -> tr("かんたん: OFF", "Quick: OFF")
+                activeQuickName != null -> tr("かんたん: $activeQuickName", "Quick: $activeQuickName")
+                else -> tr("かんたんEQ", "Quick EQ")
             }
             val presetLabel = if (pre.peqEnabled && activeMyPresetName != null) {
-                "マイ: $activeMyPresetName"
+                tr("マイ: $activeMyPresetName", "My: $activeMyPresetName")
             } else {
-                "マイプリセット"
+                tr("マイプリセット", "My Presets")
             }
             SubtleOverlayEqPill(
                 label = quickLabel,
@@ -5565,7 +5696,7 @@ private fun NowPlayingControlsBlock(
 ) {
     // Track Title & Artist first for clean visual hierarchy
     Text(
-        text = track?.title ?: "曲を選択してください",
+        text = track?.title ?: tr("曲を選択してください", "Select a track"),
         color = AurallisColors.TextPrimary,
         fontSize = if (compact) 18.sp else 20.sp,
         fontWeight = FontWeight.Bold,
@@ -5888,17 +6019,17 @@ private fun NowPlayingQueuePage(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "再生リスト",
+                text = tr("再生リスト", "Queue"),
                 color = AurallisColors.TextPrimary,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
                 text = when {
-                    uiState.upnpEnabled -> "UPnP 再生中"
-                    queueEntries.isEmpty() -> "0 曲"
-                    activeQueuePos >= 0 -> "${activeQueuePos + 1} / ${queueEntries.size} 曲"
-                    else -> "${queueEntries.size} 曲"
+                    uiState.upnpEnabled -> tr("UPnP 再生中", "UPnP Active")
+                    queueEntries.isEmpty() -> tr("0 曲", "0 songs")
+                    activeQueuePos >= 0 -> tr("${activeQueuePos + 1} / ${queueEntries.size} 曲", "${activeQueuePos + 1} / ${queueEntries.size} songs")
+                    else -> tr("${queueEntries.size} 曲", "${queueEntries.size} songs")
                 },
                 color = AurallisColors.TextSecondary,
                 fontSize = 12.sp,
@@ -5910,7 +6041,7 @@ private fun NowPlayingQueuePage(
         if (uiState.upnpEnabled) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "UPnP 再生中は再生リストを編集できません",
+                    text = tr("UPnP 再生中は再生リストを編集できません", "Queue cannot be edited during UPnP playback"),
                     color = AurallisColors.TextSecondary,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
@@ -5919,7 +6050,10 @@ private fun NowPlayingQueuePage(
         } else if (queueEntries.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "再生リストに曲がありません\nHOME や PLAYER の ⋮ から追加できます",
+                    text = tr(
+                        "再生リストに曲がありません\nHOME や PLAYER の ⋮ から追加できます",
+                        "Queue is empty\nAdd songs from the ⋮ menu in HOME or PLAYER"
+                    ),
                     color = AurallisColors.TextSecondary,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,

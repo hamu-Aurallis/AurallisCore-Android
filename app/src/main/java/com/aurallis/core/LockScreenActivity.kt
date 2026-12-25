@@ -248,7 +248,11 @@ internal fun LockScreenPlayerContent(
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(nowMillis))
     }
     val dateText = remember(nowMillis) {
-        SimpleDateFormat("M月d日 (E)", Locale.JAPANESE).format(Date(nowMillis))
+        if (AppLocale.isEnglish) {
+            SimpleDateFormat("EEE, MMM d", Locale.ENGLISH).format(Date(nowMillis))
+        } else {
+            SimpleDateFormat("M月d日 (E)", Locale.JAPANESE).format(Date(nowMillis))
+        }
     }
 
     val gold = Color(0xFFD6B36A)
@@ -633,7 +637,7 @@ internal fun LockScreenPlayerContent(
 
             // Subtle bottom swipe-up hint
             Text(
-                text = "⌃  上にスワイプしてロック画面に戻る",
+                text = tr("⌃  上にスワイプしてロック画面に戻る", "⌃  Swipe up to return to lock screen"),
                 color = textMuted.copy(alpha = 0.85f),
                 fontSize = 11.sp,
                 modifier = Modifier

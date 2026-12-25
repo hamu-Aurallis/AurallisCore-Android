@@ -262,7 +262,7 @@ class PlaybackService : Service() {
             )
         }
 
-        val playPauseLabel = if (st.isPaused) "再生" else "一時停止"
+        val playPauseLabel = if (st.isPaused) trBg("再生", "Play") else trBg("一時停止", "Pause")
         val playPauseIcon = if (st.isPaused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause
 
         val mediaStyle = androidx.media.app.NotificationCompat.MediaStyle()
@@ -271,7 +271,7 @@ class PlaybackService : Service() {
 
         val notifTitle = when {
             track != null -> track.title
-            st.upnpEnabled -> "UPnP レンダラー待機中"
+            st.upnpEnabled -> trBg("UPnP レンダラー待機中", "UPnP Renderer Ready")
             else -> "Aurallis Core"
         }
         val notifText = when {
@@ -294,10 +294,10 @@ class PlaybackService : Service() {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setSilent(true)
-            .addAction(android.R.drawable.ic_media_previous, "前へ", actionPending(ACTION_PREV, 1))
+            .addAction(android.R.drawable.ic_media_previous, trBg("前へ", "Previous"), actionPending(ACTION_PREV, 1))
             .addAction(playPauseIcon, playPauseLabel, actionPending(ACTION_PLAY_PAUSE, 2))
-            .addAction(android.R.drawable.ic_media_next, "次へ", actionPending(ACTION_NEXT, 3))
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "停止", actionPending(ACTION_STOP, 4))
+            .addAction(android.R.drawable.ic_media_next, trBg("次へ", "Next"), actionPending(ACTION_NEXT, 3))
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, trBg("停止", "Stop"), actionPending(ACTION_STOP, 4))
             .setStyle(mediaStyle)
         if (artBmp != null) {
             builder.setLargeIcon(artBmp)
@@ -310,10 +310,10 @@ class PlaybackService : Service() {
             val nm = getSystemService(NotificationManager::class.java)
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "Aurallis Core 再生",
+                trBg("Aurallis Core 再生", "Aurallis Core Playback"),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Aurallis Core 再生コントロール・ジャケット通知"
+                description = trBg("Aurallis Core 再生コントロール・ジャケット通知", "Aurallis Core playback controls and artwork")
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
@@ -321,10 +321,10 @@ class PlaybackService : Service() {
 
             val lockCh = NotificationChannel(
                 LOCKSCREEN_CHANNEL_ID,
-                "ロック画面ジャケット表示",
+                trBg("ロック画面ジャケット表示", "Lock Screen Artwork"),
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "再生中のロック画面全画面ジャケット表示"
+                description = trBg("再生中のロック画面全画面ジャケット表示", "Full-screen album artwork overlay on lock screen")
                 setShowBadge(false)
                 setSound(null, null)
                 enableVibration(false)
@@ -368,7 +368,7 @@ class PlaybackService : Service() {
                 val n = NotificationCompat.Builder(this, LOCKSCREEN_CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.ic_media_play)
                     .setContentTitle(track?.title ?: "Aurallis Core")
-                    .setContentText(track?.artist?.ifBlank { track.album } ?: "再生中")
+                    .setContentText(track?.artist?.ifBlank { track.album } ?: trBg("再生中", "Playing"))
                     .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

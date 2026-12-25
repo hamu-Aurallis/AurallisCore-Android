@@ -61,10 +61,14 @@ object AudioPlaybackEngine {
     private val lockScreenVisible = AtomicBoolean(false)
     @Volatile var mainActivityLockScreenArmed: Boolean = false
     private val keepUsbOpenForSwitch = AtomicBoolean(false)
+    private val pendingPipelineReopen = AtomicBoolean(false)
     private val pendingSeekSec = AtomicReference<Double?>(null)
     private val currentTrackPosSec = AtomicReference(0.0)
     private val parkedUsbOutput = AtomicReference<OpenedOutput?>(null)
+    private val queuePolicyVersion = java.util.concurrent.atomic.AtomicLong(0L)
+    private val handedOverPreload = AtomicReference<PreloadedTrack?>(null)
     @Volatile private var lastConnectedDacVidPid: String? = null
+    @Volatile private var lastAutoPromptedUsbKey: String? = null
     @Volatile private var lastUsbNegotiationSummary: String? = null
     @Volatile private var activeUpnpTrack: UpnpTrackMetadata? = null
     private val playbackTelemLock = Any()
@@ -492,7 +496,9 @@ object AudioPlaybackEngine {
             pushLiveAmp(cur.organic)
             pushLivePreDsp(cur.preDsp)
             val fiioCaps = FiioDapSupport.detect()
-            _uiState.update { it.copy(fiioDapCapabilities = fiioCaps) }
+            _uiState.update {
+                it.copy(fiioDapCapabilities = fiioCaps)
+            }
             if (fiioCaps.isFiioPlayer) {
                 DiagnosticLogger.log(
                     "FIIO",
@@ -580,6 +586,10 @@ object AudioPlaybackEngine {
         val directUsb = prefs.getBoolean("useDirectUsbDriver", true)
         val firstSafetyEn = prefs.getBoolean("firstConnectSafetyVolumeEnabled", true)
         val firstSafetyDb = prefs.getFloat("firstConnectSafetyVolumeDb", -40.0f).toDouble().coerceIn(-60.0, -10.0)
+        val autoRequestUsbPerm = prefs.getBoolean("autoRequestUsbPermission", true)
+        val gaplessEnabled = prefs.getBoolean("gaplessPlaybackEnabled", true)
+        val appLanguage = AppLanguage.fromCode(prefs.getString("appLanguage", AppLanguage.SYSTEM.code))
+        AppLocale.apply(appLanguage)
         // One-shot v1.2.1 migration: default left-edge drawer swipe to ON while preserving subsequent user choice
         val drawerSwipe = if (!prefs.getBoolean("drawer_swipe_v121_migrated", false)) {
             prefs.edit()
@@ -648,6 +658,9 @@ object AudioPlaybackEngine {
             useDirectUsbDriver = directUsb,
             firstConnectSafetyVolumeEnabled = firstSafetyEn,
             firstConnectSafetyVolumeDb = firstSafetyDb,
+            autoRequestUsbPermission = autoRequestUsbPerm,
+            gaplessPlaybackEnabled = gaplessEnabled,
+            appLanguage = appLanguage,
             drawerSwipeEnabled = drawerSwipe,
             albumGridColumns = albumCols,
             lightMode = lightMode,
@@ -958,7 +971,7 @@ object AudioPlaybackEngine {
             val nextKeys = prevKeys.filterNot { it == key || it == uriKey }
             val nextPlaylists = current.map { if (it.isFavorites) it.copy(trackKeys = nextKeys) else it }
             updatePlaylistsState(nextPlaylists)
-            showUndoBanner("「${track.title}」をお気に入りから削除しました") {
+            showUndoBanner(trBg("「${track.title}」をお気に入りから削除しました", "Removed \"${track.title}\" from Favorites")) {
                 val curNow = _uiState.value.playlists
                 val restored = curNow.map { pl ->
                     if (pl.isFavorites) {
@@ -989,7 +1002,7 @@ object AudioPlaybackEngine {
         if (allFav) {
             val nextKeys = prevKeys.filterNot { it in albumKeySet }
             updatePlaylistsState(current.map { if (it.isFavorites) it.copy(trackKeys = nextKeys) else it })
-            showUndoBanner("「${album.name}」をお気に入りから削除しました") {
+            showUndoBanner(trBg("「${album.name}」をお気に入りから削除しました", "Removed \"${album.name}\" from Favorites")) {
                 val curNow = _uiState.value.playlists
                 updatePlaylistsState(curNow.map { if (it.isFavorites) it.copy(trackKeys = prevKeys) else it })
             }
@@ -1050,7 +1063,7 @@ object AudioPlaybackEngine {
         if (pl.isFavorites) {
             val tIdx = resolveTrackIndex(trackKey)
             val label = _uiState.value.tracks.getOrNull(tIdx)?.title ?: trackKey.substringAfterLast('/')
-            showUndoBanner("「$label」をお気に入りから削除しました") {
+            showUndoBanner(trBg("「$label」をお気に入りから削除しました", "Removed \"$label\" from Favorites")) {
                 val curNow = _uiState.value.playlists
                 updatePlaylistsState(curNow.map { item ->
                     if (item.id == playlistId) {
@@ -1250,6 +1263,7 @@ object AudioPlaybackEngine {
 
     fun toggleShuffle() {
         val next = !_uiState.value.shuffleEnabled
+        queuePolicyVersion.incrementAndGet()
         _uiState.update { it.copy(shuffleEnabled = next) }
         appContext?.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE)?.edit()
             ?.putBoolean("shuffleEnabled", next)?.apply()
@@ -1261,6 +1275,7 @@ object AudioPlaybackEngine {
             RepeatMode.ALL -> RepeatMode.ONE
             RepeatMode.ONE -> RepeatMode.OFF
         }
+        queuePolicyVersion.incrementAndGet()
         _uiState.update { it.copy(repeatMode = next) }
         appContext?.getSharedPreferences("aurallis_prefs", Context.MODE_PRIVATE)?.edit()
             ?.putInt("repeatMode", next.id)?.apply()
@@ -1281,6 +1296,9 @@ object AudioPlaybackEngine {
             .putBoolean("useDirectUsbDriver", s.useDirectUsbDriver)
             .putBoolean("firstConnectSafetyVolumeEnabled", s.firstConnectSafetyVolumeEnabled)
             .putFloat("firstConnectSafetyVolumeDb", s.firstConnectSafetyVolumeDb.toFloat())
+            .putBoolean("autoRequestUsbPermission", s.autoRequestUsbPermission)
+            .putBoolean("gaplessPlaybackEnabled", s.gaplessPlaybackEnabled)
+            .putString("appLanguage", s.appLanguage.code)
             .putBoolean("drawerSwipeEnabled", s.drawerSwipeEnabled)
             .putInt("albumGridColumns", s.albumGridColumns)
             .putBoolean("lightMode", s.lightMode)
@@ -1297,6 +1315,30 @@ object AudioPlaybackEngine {
     fun updateDrawerSwipeEnabled(enabled: Boolean) {
         _settings.update { it.copy(drawerSwipeEnabled = enabled) }
         saveSettings(_settings.value)
+    }
+
+    fun updateAppLanguage(language: AppLanguage) {
+        if (_settings.value.appLanguage == language) return
+        AppLocale.apply(language)
+        _settings.update { it.copy(appLanguage = language) }
+        saveSettings(_settings.value)
+    }
+
+    fun updateAutoRequestUsbPermission(enabled: Boolean) {
+        if (_settings.value.autoRequestUsbPermission == enabled) return
+        _settings.update { it.copy(autoRequestUsbPermission = enabled) }
+        saveSettings(_settings.value)
+        if (enabled) {
+            lastAutoPromptedUsbKey = null
+            refreshUsbState()
+        }
+    }
+
+    fun updateGaplessPlaybackEnabled(enabled: Boolean) {
+        if (_settings.value.gaplessPlaybackEnabled == enabled) return
+        _settings.update { it.copy(gaplessPlaybackEnabled = enabled) }
+        saveSettings(_settings.value)
+        queuePolicyVersion.incrementAndGet()
     }
 
     fun updateAlbumGridColumns(columns: Int) {
@@ -1439,7 +1481,7 @@ object AudioPlaybackEngine {
         _uiState.update {
             it.copy(
                 isScanning = true,
-                scanStatusMessage = "フォルダ「${folder.label}」をスキャン中...",
+                scanStatusMessage = trBg("フォルダ「${folder.label}」をスキャン中...", "Scanning folder \"${folder.label}\"..."),
                 errorMessage = null
             )
         }
@@ -1447,14 +1489,14 @@ object AudioPlaybackEngine {
             try {
                 val found = scanLocalFolderTracks(context, folder) { count ->
                     _uiState.update { st ->
-                        if (st.isScanning) st.copy(scanStatusMessage = "「${folder.label}」スキャン中... $count 曲検出") else st
+                        if (st.isScanning) st.copy(scanStatusMessage = trBg("「${folder.label}」スキャン中... $count 曲検出", "Scanning \"${folder.label}\"... $count tracks")) else st
                     }
                 }
                 sourceTracksCache[folder.id] = found
                 SmbClientManager.saveTrackIndexCache(context, folder.id, found)
                 rebuildMergedLibrary(
                     clearScan = true,
-                    error = if (found.isEmpty()) "フォルダ「${folder.label}」に対応音声ファイルが見つかりませんでした" else null
+                    error = if (found.isEmpty()) trBg("フォルダ「${folder.label}」に対応音声ファイルが見つかりませんでした", "No supported audio files found in \"${folder.label}\"") else null
                 )
             } catch (e: Throwable) {
                 Log.e(TAG, "Local folder scan failed: ${folder.label}", e)
@@ -1505,7 +1547,7 @@ object AudioPlaybackEngine {
         _uiState.update {
             it.copy(
                 isScanning = true,
-                scanStatusMessage = "SMB「${saved.displayTitle}」へ接続中...",
+                scanStatusMessage = trBg("SMB「${saved.displayTitle}」へ接続中...", "Connecting to SMB \"${saved.displayTitle}\"..."),
                 errorMessage = null
             )
         }
@@ -1553,7 +1595,7 @@ object AudioPlaybackEngine {
         _uiState.update {
             it.copy(
                 isScanning = true,
-                scanStatusMessage = "有効なライブラリを再スキャン中...",
+                scanStatusMessage = trBg("有効なライブラリを再スキャン中...", "Rescanning enabled library sources..."),
                 errorMessage = null
             )
         }
@@ -1971,7 +2013,7 @@ object AudioPlaybackEngine {
 
             if (missingFolders.isEmpty() && missingSmbs.isEmpty() && !useMedia) return@Thread
 
-            _uiState.update { it.copy(isScanning = true, scanStatusMessage = "ライブラリを読み込み中...") }
+            _uiState.update { it.copy(isScanning = true, scanStatusMessage = trBg("ライブラリを読み込み中...", "Loading library...")) }
             for (folder in missingFolders) {
                 try {
                     val found = scanLocalFolderTracks(ctx, folder) { count ->
@@ -2090,6 +2132,7 @@ object AudioPlaybackEngine {
         val prevPerm = _uiState.value.usbPermissionGranted
 
         if (dac == null) {
+            lastAutoPromptedUsbKey = null
             if (lastConnectedDacVidPid != null) {
                 DiagnosticLogger.log("USB", "DAC disconnected: $lastConnectedDacVidPid")
                 lastConnectedDacVidPid = null
@@ -2130,7 +2173,10 @@ object AudioPlaybackEngine {
                 val targetVol = if (cur.firstConnectSafetyVolumeEnabled) {
                     val safeDb = cur.firstConnectSafetyVolumeDb.coerceIn(-60.0, cur.maxVolumeDb)
                     if (cur.volumeDb > safeDb) {
-                        safetyMessage = "初めて接続されたDACを検知したため、安全のため音量が下げられました"
+                        safetyMessage = trBg(
+                            "初めて接続されたDACを検知したため、安全のため音量が下げられました",
+                            "New DAC detected — volume lowered for hearing safety"
+                        )
                         DiagnosticLogger.log("SAFETY", "First-time DAC ${dac.vidPid}: volume lowered ${cur.volumeDb} -> $safeDb dB")
                         safeDb
                     } else cur.volumeDb
@@ -2201,6 +2247,25 @@ object AudioPlaybackEngine {
                 usbPermissionGranted = dac.hasPermission,
                 safetyNoticeMessage = safetyMessage ?: it.safetyNoticeMessage
             )
+        }
+
+        // Auto-request Android USB permission popup when a new unpermitted DAC is detected (debounced per device)
+        val curSettings = _settings.value
+        val usbDeviceKey = "${dac.vidPid}:${dac.device.deviceId}"
+        if (dac.hasPermission) {
+            if (lastAutoPromptedUsbKey == usbDeviceKey) {
+                lastAutoPromptedUsbKey = null
+            }
+        } else if (curSettings.autoRequestUsbPermission && curSettings.useDirectUsbDriver &&
+            lastAutoPromptedUsbKey != usbDeviceKey
+        ) {
+            lastAutoPromptedUsbKey = usbDeviceKey
+            DiagnosticLogger.log("USB", "Auto-requesting USB permission for ${dac.displayName} (${dac.vidPid})")
+            try {
+                UsbAudioManager.requestPermission(ctx, dac.device)
+            } catch (t: Throwable) {
+                DiagnosticLogger.log("USB", "Auto USB permission request failed: ${t.message}")
+            }
         }
 
         // NEVER auto-start playback on USB permission grant or attach!
@@ -2618,7 +2683,9 @@ object AudioPlaybackEngine {
             }
 
             val fiioCaps = FiioDapSupport.detect()
-            _uiState.update { it.copy(fiioDapCapabilities = fiioCaps) }
+            _uiState.update {
+                it.copy(fiioDapCapabilities = fiioCaps)
+            }
             sb.appendLine("\n[FiiO DAP Native DSD Protocol]")
             sb.append(fiioCaps.diagnosticSummary())
             if (fiioCaps.dsdNativeSupported) {
@@ -3328,14 +3395,18 @@ object AudioPlaybackEngine {
         saveSettings(_settings.value)
         saveConnectedDacProfile()
         // Only seamlessly apply live if ACTIVELY playing (NEVER unpause or auto-start when paused/stopped!)
+        // If currently paused, defer reopening until the user presses Resume so mode/rate changes always take effect!
         val st = _uiState.value
         if (st.isPlaying && !st.isPaused) {
+            pendingPipelineReopen.set(false)
             val upnp = activeUpnpTrack
             if (st.upnpEnabled && upnp != null) {
                 playUpnpStream(upnp, startAtSec = currentTrackPosSec.get())
             } else if (!st.upnpEnabled && st.currentIndex in st.tracks.indices) {
                 playIndex(st.currentIndex, startAtSec = currentTrackPosSec.get())
             }
+        } else if (st.isPlaying && st.isPaused) {
+            pendingPipelineReopen.set(true)
         }
     }
 
@@ -3367,7 +3438,11 @@ object AudioPlaybackEngine {
         override fun onUpnpResume() {
             if (_uiState.value.isPlaying && pausedFlag.get()) {
                 appContext?.let { requestAudioFocus(it) }
-                setPausedState(false)
+                if (pendingPipelineReopen.getAndSet(false)) {
+                    activeUpnpTrack?.let { playUpnpStream(it, startAtSec = currentTrackPosSec.get()) }
+                } else {
+                    setPausedState(false)
+                }
             } else {
                 activeUpnpTrack?.let { playUpnpStream(it, startAtSec = currentTrackPosSec.get()) }
             }
@@ -3456,7 +3531,7 @@ object AudioPlaybackEngine {
                     upnpEnabled = false,
                     upnpEndpoint = "",
                     upnpTrack = null,
-                    inputInfo = "停止中",
+                    inputInfo = trBg("停止中", "Stopped"),
                     outputInfo = "-"
                 )
             }
@@ -3467,6 +3542,7 @@ object AudioPlaybackEngine {
 
     private fun stopUpnpPlaybackOnly() {
         keepUsbOpenForSwitch.set(false)
+        handedOverPreload.getAndSet(null)?.let { runCatching { it.decoder.close() } }
         stopInternal(clearState = true)
         parkedUsbOutput.getAndSet(null)?.let { parked ->
             try { parked.sink.close() } catch (_: Throwable) {}
@@ -3502,13 +3578,22 @@ object AudioPlaybackEngine {
                 }
                 return "この FiiO 端末は最大 DSD${fiioCaps.maxDsdRate} Native まで対応しています（出力モードを DSD${fiioCaps.maxDsdRate} 以下に変更してください）"
             }
-            return "FiiO 内蔵 DAC で DSD 再生するには Native DSD モードを選択してください（DoP は USB DAC 専用です）"
+            return trBg(
+                "FiiO 内蔵 DAC で DSD 再生するには Native DSD モードを選択してください（DoP は USB DAC 専用です）",
+                "Select Native DSD mode for FiiO internal DAC (DoP is USB DAC only)"
+            )
         }
 
         if (!cfg.useDirectUsbDriver) {
-            return "DSD / DoP 再生は「独自 UAC2 USB ドライバ」が有効な対応 USB DAC でのみ再生できます（本体スピーカー再生時は PCM へ変更してください）"
+            return trBg(
+                "DSD / DoP 再生は「独自 UAC2 USB ドライバ」が有効な対応 USB DAC でのみ再生できます（本体スピーカー再生時は PCM へ変更してください）",
+                "DSD / DoP requires a compatible USB DAC with Direct UAC2 Driver enabled (switch to PCM for speaker output)"
+            )
         }
-        return "DSD / DoP モードは本体スピーカーでは再生できません（対応 USB DAC を接続するか、出力モードを PCM に変更してください）"
+        return trBg(
+            "DSD / DoP モードは本体スピーカーでは再生できません（対応 USB DAC を接続するか、出力モードを PCM に変更してください）",
+            "DSD / DoP cannot play on device speakers (connect a compatible USB DAC or switch to PCM)"
+        )
     }
 
     fun clearErrorMessage() {
@@ -3524,6 +3609,7 @@ object AudioPlaybackEngine {
             return
         }
         activeUpnpTrack = meta
+        handedOverPreload.getAndSet(null)?.let { runCatching { it.decoder.close() } }
 
         keepUsbOpenForSwitch.set(true)
         stopInternal(clearState = false)
@@ -3574,7 +3660,7 @@ object AudioPlaybackEngine {
         val ctx = appContext ?: return
         if (_uiState.value.upnpEnabled) {
             _uiState.update {
-                it.copy(errorMessage = "UPnP レンダラー起動中は内蔵プレーヤーと排他です（UPnP を停止してください）")
+                it.copy(errorMessage = trBg("UPnP レンダラー起動中は内蔵プレーヤーと排他です（UPnP を停止してください）", "Stop UPnP Renderer to use the local player"))
             }
             return
         }
@@ -3586,13 +3672,18 @@ object AudioPlaybackEngine {
             return
         }
         val targetTrack = tracks[index]
+        if (handedOverPreload.get()?.track?.stableKey != targetTrack.stableKey) {
+            handedOverPreload.getAndSet(null)?.let { runCatching { it.decoder.close() } }
+        }
         if (queueIndices != null && queueIndices.isNotEmpty()) {
             val keys = queueIndices.mapNotNull { tracks.getOrNull(it)?.stableKey }.distinct()
             activeQueueKeys = if (targetTrack.stableKey in keys) keys else listOf(targetTrack.stableKey) + keys
+            queuePolicyVersion.incrementAndGet()
         } else {
             val curKeys = activeQueueKeys
             if (curKeys.isEmpty() || targetTrack.stableKey !in curKeys) {
                 activeQueueKeys = buildAlbumQueueKeysForTrack(targetTrack, tracks)
+                queuePolicyVersion.incrementAndGet()
             }
         }
         val queueSnapshot = activeQueueKeys
@@ -3664,6 +3755,7 @@ object AudioPlaybackEngine {
         if (added > 0) {
             val nextKeys = cur.toList()
             activeQueueKeys = nextKeys
+            queuePolicyVersion.incrementAndGet()
             _uiState.update { it.copy(activeQueueKeys = nextKeys) }
         }
         return added
@@ -3675,6 +3767,7 @@ object AudioPlaybackEngine {
         val removedKey = cur.removeAt(pos)
         val nextKeys = cur.toList()
         activeQueueKeys = nextKeys
+        queuePolicyVersion.incrementAndGet()
         _uiState.update { it.copy(activeQueueKeys = nextKeys) }
 
         val st = _uiState.value
@@ -3697,6 +3790,7 @@ object AudioPlaybackEngine {
         cur.add(toPos, moved)
         val nextKeys = cur.toList()
         activeQueueKeys = nextKeys
+        queuePolicyVersion.incrementAndGet()
         _uiState.update { it.copy(activeQueueKeys = nextKeys) }
     }
 
@@ -3793,11 +3887,18 @@ object AudioPlaybackEngine {
             }
             pausedByTransientFocus = false
             val nextPaused = !pausedFlag.get()
-            if (!nextPaused) appContext?.let { requestAudioFocus(it) }
+            if (!nextPaused) {
+                appContext?.let { requestAudioFocus(it) }
+                if (pendingPipelineReopen.getAndSet(false)) {
+                    activeUpnpTrack?.let { playUpnpStream(it, startAtSec = currentTrackPosSec.get()) }
+                    return
+                }
+            }
             setPausedState(nextPaused)
             return
         }
         if (!st.isPlaying) {
+            pendingPipelineReopen.set(false)
             if (st.tracks.isNotEmpty()) {
                 playIndex(if (st.currentIndex in st.tracks.indices) st.currentIndex else 0)
             }
@@ -3807,6 +3908,10 @@ object AudioPlaybackEngine {
         val nextPaused = !pausedFlag.get()
         if (!nextPaused) {
             appContext?.let { requestAudioFocus(it) }
+            if (pendingPipelineReopen.getAndSet(false) && st.currentIndex in st.tracks.indices) {
+                playIndex(st.currentIndex, startAtSec = currentTrackPosSec.get())
+                return
+            }
         }
         setPausedState(nextPaused)
     }
@@ -3853,6 +3958,7 @@ object AudioPlaybackEngine {
             return
         }
         keepUsbOpenForSwitch.set(false)
+        handedOverPreload.getAndSet(null)?.let { runCatching { it.decoder.close() } }
         stopInternal(clearState = true)
         parkedUsbOutput.getAndSet(null)?.let { parked ->
             try { parked.sink.close() } catch (_: Throwable) {}
@@ -3868,8 +3974,9 @@ object AudioPlaybackEngine {
         stopRequested.set(true)
         activeSessionStop.get().set(true)
         val curSink = activeSink
-        val isSmoothFadeSink = curSink is DirectUsbSink || (curSink is AudioTrackSink && curSink.isFiioDsd)
-        // Do NOT hard-pause/flush DirectUsbSink or FiiO Native DSD AudioTrack before playbackLoop runs its clean 30ms fade-out + silence tail!
+        val isSmoothFadeSink = curSink is DirectUsbSink ||
+            (curSink is AudioTrackSink && curSink.isFiioDsd)
+        // Do NOT hard-pause/flush DirectUsbSink or FiiO Native DSD before playbackLoop runs its clean 30ms fade-out + silence tail!
         if (!isSmoothFadeSink) {
             pausedFlag.set(false)
             try { curSink?.pause() } catch (_: Throwable) {}
@@ -3891,7 +3998,7 @@ object AudioPlaybackEngine {
                     isPlaying = false,
                     isPaused = false,
                     positionSec = 0.0,
-                    inputInfo = "停止中",
+                    inputInfo = trBg("停止中", "Stopped"),
                     inputBitrateInfo = "",
                     outputInfo = "-",
                     bitPerfectActive = false,
@@ -3976,9 +4083,9 @@ object AudioPlaybackEngine {
         )
 
         val fiioCaps = _uiState.value.fiioDapCapabilities
-        val useFiioNativeDsd = wantNativeDsd &&
-            fiioCaps.dsdNativeSupported &&
-            (!cfg.useDirectUsbDriver || dacCandidate == null)
+        val internalTargetAllowed = !cfg.useDirectUsbDriver || dacCandidate == null
+
+        val useFiioNativeDsd = wantNativeDsd && fiioCaps.dsdNativeSupported && internalTargetAllowed
         val fiioRequestedDsdMult = if (useFiioNativeDsd) FiioDapSupport.dsdRateForMode(cfg.outputMode) else null
         val fiioRequestedRate = fiioRequestedDsdMult?.let { FiioDapSupport.audioTrackSampleRateForDsd(it) }
 
@@ -3997,8 +4104,8 @@ object AudioPlaybackEngine {
         var uac2Error: String? = null
         var fiioError: String? = null
 
-        // Seamless Handover: reuse parked Direct USB stream OR FiiO Native DSD AudioTrack ONLY if
-        // device, mode, rate, DSD family, and USB manual override all match identically!
+        // Seamless Handover: reuse parked Direct USB stream or FiiO Native DSD AudioTrack
+        // ONLY if device, mode, rate, and overrides all match identically!
         val parked = parkedUsbOutput.getAndSet(null)
         if (parked != null) {
             val canReuseUsb = cfg.useDirectUsbDriver &&
@@ -4149,16 +4256,16 @@ object AudioPlaybackEngine {
         }
 
         // Strict NO-FALLBACK rule for Native DSD / DoP modes:
-        // If DSD or DoP cannot open on Direct UAC2 USB or FiiO Native DSD, STOP playback cleanly and inform the user (never fall back to PCM!).
+        // If DSD or DoP cannot open on Direct UAC2 USB or FiiO Native DSD, STOP cleanly (never fall back to PCM!).
         if (wantNativeDsd || wantDop) {
             val reason = when {
-                fiioError != null -> "FiiO Native DSD エラー: $fiioError"
-                fiioCaps.dsdNativeSupported && wantDop && (!cfg.useDirectUsbDriver || dacCandidate == null) ->
-                    "FiiO 内蔵 DAC で DSD 再生するには Native DSD モードを選択してください（DoP は USB DAC 専用です）"
-                !cfg.useDirectUsbDriver -> "DSD / DoP 再生には「独自 UAC2 USB ドライバ」を有効にする必要があります"
-                dacCandidate == null -> "DSD / DoP 再生には対応 USB DAC の接続が必要です"
-                uac2Error != null -> "DSD / DoP 出力エラー: $uac2Error"
-                else -> "DSD / DoP 出力を開始できませんでした（出力モードを確認してください）"
+                fiioError != null -> trBg("FiiO Native DSD エラー: $fiioError", "FiiO Native DSD Error: $fiioError")
+                fiioCaps.dsdNativeSupported && wantDop && internalTargetAllowed ->
+                    trBg("FiiO 内蔵 DAC で DSD 再生するには Native DSD モードを選択してください（DoP は USB DAC 専用です）", "Select Native DSD mode for FiiO internal DAC (DoP is USB DAC only)")
+                !cfg.useDirectUsbDriver -> trBg("DSD / DoP 再生には「独自 UAC2 USB ドライバ」を有効にする必要があります", "Enable Direct UAC2 USB Driver for USB DSD / DoP playback")
+                dacCandidate == null -> trBg("DSD / DoP 再生には対応 USB DAC の接続が必要です", "Connect a compatible USB DAC for DSD / DoP playback")
+                uac2Error != null -> trBg("DSD / DoP 出力エラー: $uac2Error", "DSD / DoP Output Error: $uac2Error")
+                else -> trBg("DSD / DoP 出力を開始できませんでした（出力モードを確認してください）", "Failed to start DSD / DoP output (check Output Mode)")
             }
             DiagnosticLogger.log("USB", "DSD/DoP aborted (no fallback): $reason")
             throw IllegalStateException(reason)
@@ -4423,6 +4530,41 @@ object AudioPlaybackEngine {
         else -> "fmt($encoding)"
     }
 
+    // ---- True 0-Sample Gapless Support (Local SAF / MediaStore / CUE / SMB) ----
+
+    private class PreloadedTrack(
+        val trackIndex: Int,
+        val track: TrackItem,
+        val decoder: UnifiedAudioDecoder,
+        val info: DecodedTrackInfo,
+        val cueStartSec: Double,
+        val cueEndSec: Double,
+        val cueEndFrame: Long,
+        val resolvedDuration: Double,
+        val loudness: TrackLoudnessInfo?,
+        val policyVersion: Long,
+        val reusesCurrentDecoder: Boolean = false
+    )
+
+    private data class GaplessTransition(
+        val nextIndex: Int,
+        val nextTrack: TrackItem,
+        val nextInfo: DecodedTrackInfo,
+        val cueStartSec: Double,
+        val cueEndSec: Double,
+        val resolvedDuration: Double,
+        val loudness: TrackLoudnessInfo?
+    )
+
+    private data class DecodeSeekRequest(
+        val track: TrackItem?,
+        val absSec: Double,
+        val cueStartSec: Double,
+        val cueEndSec: Double,
+        val cueEndFrame: Long,
+        val resolvedDuration: Double
+    )
+
     // ---- Main Playback Thread ----
 
     private fun playbackLoop(
@@ -4437,7 +4579,26 @@ object AudioPlaybackEngine {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         } catch (_: Throwable) {}
 
-        val decoder = UnifiedAudioDecoder(ctx)
+        // Consume a pre-opened track handed over across a sample-rate boundary if it matches
+        val claimedHandover = handedOverPreload.getAndSet(null)
+        val matchedHandover = if (
+            claimedHandover != null &&
+            upnpMeta == null &&
+            track != null &&
+            claimedHandover.track.stableKey == track.stableKey
+        ) {
+            claimedHandover
+        } else {
+            if (claimedHandover != null && !claimedHandover.reusesCurrentDecoder) {
+                try { claimedHandover.decoder.close() } catch (_: Throwable) {}
+            }
+            null
+        }
+
+        val initialDecoder = matchedHandover?.decoder ?: UnifiedAudioDecoder(ctx)
+        val activeDecoderRef = AtomicReference<UnifiedAudioDecoder?>(initialDecoder)
+        val preloadedNextRef = AtomicReference<PreloadedTrack?>(null)
+        val preloadThreadRef = AtomicReference<Thread?>(null)
         var opened: OpenedOutput? = null
         var completedNormally = false
         var hintSession: PerformanceHintManager.Session? = null
@@ -4445,10 +4606,21 @@ object AudioPlaybackEngine {
         var decodeThread: Thread? = null
         val decodeStop = AtomicBoolean(false)
 
+        // Track-level mutable state updated seamlessly on 0-sample gapless transitions
+        var activeTrack: TrackItem? = track
+        var activeTrackIndex: Int = trackIndex
+
         try {
             val info = when {
-                upnpMeta != null -> decoder.openHttpStream(upnpMeta.streamUrl, upnpMeta.protocolInfo)
-                track != null -> decoder.openTrack(track)
+                matchedHandover != null -> {
+                    DiagnosticLogger.log(
+                        "GAPLESS",
+                        "Consumed pre-opened track (${if (track?.isSmb == true) "SMB" else "Local"}): ${track?.title} [${matchedHandover.info.codecLabel} ${matchedHandover.info.sampleRate}Hz]"
+                    )
+                    matchedHandover.info
+                }
+                upnpMeta != null -> initialDecoder.openHttpStream(upnpMeta.streamUrl, upnpMeta.protocolInfo)
+                track != null -> initialDecoder.openTrack(track)
                 else -> throw IllegalStateException("再生ソースがありません")
             }
             if (track != null && upnpMeta == null) {
@@ -4459,7 +4631,9 @@ object AudioPlaybackEngine {
             if (track != null && upnpMeta == null) {
                 currentTrackIsStream = false
                 currentTrackKeyForLoudness = track.stableKey
-                currentTrackLoudness = if (cfg.preDsp.loudnessNormEnabled && cfg.preDsp.loudnessNormMode == LoudnessNormMode.TRACK) {
+                currentTrackLoudness = matchedHandover?.loudness ?: if (
+                    cfg.preDsp.loudnessNormEnabled && cfg.preDsp.loudnessNormMode == LoudnessNormMode.TRACK
+                ) {
                     TrackLoudnessAnalyzer.analyzeTrack(ctx, track)
                 } else {
                     TrackLoudnessAnalyzer.getCached(ctx, track.stableKey)
@@ -4510,20 +4684,33 @@ object AudioPlaybackEngine {
             )
 
             // CUE sheet track boundaries (track-relative time 0..effectiveDuration mapped to [cueStartSec, cueEndSec])
-            val cueStartSec = if (upnpMeta == null && track != null && track.isCueTrack) {
+            var activeCueStartSec = if (upnpMeta == null && track != null && track.isCueTrack) {
                 track.cueStartSec.coerceAtLeast(0.0)
             } else 0.0
-            val cueEndSec = if (upnpMeta == null && track != null && track.isCueTrack && track.cueEndSec > cueStartSec + 0.1) {
+            var activeCueEndSec = if (upnpMeta == null && track != null && track.isCueTrack && track.cueEndSec > activeCueStartSec + 0.1) {
                 track.cueEndSec
             } else 0.0
-            val cueEndFrame = if (cueEndSec > 0.0) (cueEndSec * info.sampleRate).toLong() else Long.MAX_VALUE
+            val initialCueEndFrame = if (activeCueEndSec > 0.0) (activeCueEndSec * info.sampleRate).toLong() else Long.MAX_VALUE
+            var activeResolvedDuration = when {
+                upnpMeta == null && track != null && track.isCueTrack -> {
+                    if (activeCueEndSec > activeCueStartSec) (activeCueEndSec - activeCueStartSec)
+                    else (info.durationSec - activeCueStartSec).coerceAtLeast(0.0)
+                }
+                info.durationSec > 0.5 -> info.durationSec
+                else -> upnpMeta?.durationSec ?: 0.0
+            }
 
             // Perform any initial startAtSec + cueStartSec seek synchronously BEFORE launching the decode producer thread
             val initialRelSec = (pendingSeekSec.getAndSet(null) ?: 0.0).coerceAtLeast(0.0)
-            val initialAbsSec = cueStartSec + initialRelSec
+            val initialAbsSec = activeCueStartSec + initialRelSec
             var framesReadTotal = (initialRelSec * info.sampleRate).toLong()
-            if (initialAbsSec > 0.001) {
-                decoder.seek(initialAbsSec)
+            if (matchedHandover != null) {
+                // Pre-opened handover already sought to activeCueStartSec; seek only if starting non-zero offset
+                if (initialRelSec > 0.001) {
+                    initialDecoder.seek(initialAbsSec)
+                }
+            } else if (initialAbsSec > 0.001) {
+                initialDecoder.seek(initialAbsSec)
             }
             currentTrackPosSec.set(initialRelSec)
 
@@ -4532,7 +4719,7 @@ object AudioPlaybackEngine {
             val ringCapFrames = max(44100, info.sampleRate)
             val dRing = DecodeRingBuffer(ringCapFrames)
             decodeRing = dRing
-            val decodeSeekTarget = AtomicReference<Double?>(null)
+            val decodeSeekTarget = AtomicReference<DecodeSeekRequest?>(null)
             val decodeSeekAck = java.util.concurrent.atomic.AtomicInteger(0)
             val decodeTidAtomic = java.util.concurrent.atomic.AtomicInteger(0)
             val decNsSum = java.util.concurrent.atomic.AtomicLong(0L)
@@ -4545,14 +4732,271 @@ object AudioPlaybackEngine {
                 } catch (_: Throwable) {}
                 decodeTidAtomic.set(Process.myTid())
                 val decBuf = FloatArray(chunkFrames * 2)
+                var producerDecoder = initialDecoder
+                var producerTrack = track
+                var producerInfo = info
+                var producerCueStartSec = activeCueStartSec
+                var producerCueEndSec = activeCueEndSec
+                var producerCueEndFrame = initialCueEndFrame
+                var producerDurationSec = activeResolvedDuration
                 var decAbsFrames = (initialAbsSec * info.sampleRate).toLong()
                 var hitEof = false
+
+                var preloadTriggeredKey: String? = null
+                var preloadTriggeredPolicyVer = -1L
+                val preloadInFlight = AtomicBoolean(false)
+
+                fun discardPreloaded() {
+                    preloadedNextRef.getAndSet(null)?.let { stale ->
+                        if (!stale.reusesCurrentDecoder && stale.decoder !== producerDecoder) {
+                            try { stale.decoder.close() } catch (_: Throwable) {}
+                        }
+                    }
+                }
+
+                fun maybeStartGaplessPreload(forceNow: Boolean) {
+                    if (upnpMeta != null) return
+                    if (!_settings.value.gaplessPlaybackEnabled) {
+                        discardPreloaded()
+                        preloadTriggeredKey = null
+                        preloadTriggeredPolicyVer = -1L
+                        return
+                    }
+                    val curTr = producerTrack ?: return
+                    val curPolicyVer = queuePolicyVersion.get()
+
+                    // Invalidate cached preload if queue / shuffle / repeat changed
+                    val existing = preloadedNextRef.get()
+                    if (existing != null && existing.policyVersion != curPolicyVer) {
+                        discardPreloaded()
+                        preloadTriggeredKey = null
+                        preloadTriggeredPolicyVer = -1L
+                    }
+
+                    if (preloadInFlight.get()) return
+                    if (preloadTriggeredKey == curTr.stableKey && preloadTriggeredPolicyVer == curPolicyVer) return
+
+                    val startFrame = (producerCueStartSec * producerInfo.sampleRate).toLong()
+                    val decodedRelSec = ((decAbsFrames - startFrame).coerceAtLeast(0L)).toDouble() / producerInfo.sampleRate.toDouble()
+                    val leadSec = if (curTr.isSmb) 18.0 else 12.0
+                    val shouldStart = when {
+                        forceNow -> true
+                        producerDurationSec > 0.5 -> (producerDurationSec - decodedRelSec) <= leadSec
+                        else -> decodedRelSec >= 2.0
+                    }
+                    if (!shouldStart) return
+
+                    preloadTriggeredKey = curTr.stableKey
+                    preloadTriggeredPolicyVer = curPolicyVer
+                    preloadInFlight.set(true)
+
+                    val snapTrack = curTr
+                    val snapCueEndSec = producerCueEndSec
+                    val snapDecoder = producerDecoder
+                    val snapInfo = producerInfo
+
+                    val pThread = Thread({
+                        try {
+                            val st = _uiState.value
+                            val liveCurIdx = st.tracks.indexOfFirst { it.stableKey == snapTrack.stableKey }
+                            if (liveCurIdx < 0) return@Thread
+                            val nextIdx = pickNextTrackIndex(liveCurIdx, autoAdvance = true) ?: return@Thread
+                            val nextTrack = st.tracks.getOrNull(nextIdx) ?: return@Thread
+                            if (decodeStop.get() || isStopped() || queuePolicyVersion.get() != curPolicyVer) return@Thread
+
+                            // Fast path: consecutive CUE tracks in the exact same backing file (Local or SMB)!
+                            val isContiguousCue = nextTrack.isCueTrack &&
+                                snapTrack.isCueTrack &&
+                                nextTrack.stableKey != snapTrack.stableKey &&
+                                nextTrack.uri == snapTrack.uri &&
+                                nextTrack.smbPath == snapTrack.smbPath &&
+                                snapCueEndSec > 0.0 &&
+                                kotlin.math.abs(nextTrack.cueStartSec - snapCueEndSec) < 0.02
+
+                            val nextDec: UnifiedAudioDecoder
+                            val nextInfo: DecodedTrackInfo
+                            if (isContiguousCue) {
+                                nextDec = snapDecoder
+                                nextInfo = snapInfo
+                            } else {
+                                nextDec = UnifiedAudioDecoder(ctx)
+                                nextInfo = try {
+                                    nextDec.openTrack(nextTrack)
+                                } catch (t: Throwable) {
+                                    try { nextDec.close() } catch (_: Throwable) {}
+                                    DiagnosticLogger.log("GAPLESS", "Preload failed for ${nextTrack.title}: ${t.message}")
+                                    return@Thread
+                                }
+                            }
+
+                            val nextCueStart = if (nextTrack.isCueTrack) nextTrack.cueStartSec.coerceAtLeast(0.0) else 0.0
+                            val nextCueEnd = if (nextTrack.isCueTrack && nextTrack.cueEndSec > nextCueStart + 0.1) nextTrack.cueEndSec else 0.0
+                            val nextCueEndFrame = if (nextCueEnd > 0.0) (nextCueEnd * nextInfo.sampleRate).toLong() else Long.MAX_VALUE
+                            val nextDur = if (nextTrack.isCueTrack) {
+                                if (nextCueEnd > nextCueStart) (nextCueEnd - nextCueStart)
+                                else (nextInfo.durationSec - nextCueStart).coerceAtLeast(0.0)
+                            } else {
+                                nextInfo.durationSec.coerceAtLeast(0.0)
+                            }
+
+                            if (!isContiguousCue && nextCueStart > 0.001) {
+                                nextDec.seek(nextCueStart)
+                            }
+
+                            val curPreDsp = _settings.value.preDsp
+                            val nextLoudness = if (curPreDsp.loudnessNormEnabled && curPreDsp.loudnessNormMode == LoudnessNormMode.TRACK) {
+                                TrackLoudnessAnalyzer.analyzeTrack(ctx, nextTrack)
+                            } else {
+                                TrackLoudnessAnalyzer.getCached(ctx, nextTrack.stableKey)
+                            }
+
+                            if (decodeStop.get() || isStopped() || queuePolicyVersion.get() != curPolicyVer) {
+                                if (!isContiguousCue) {
+                                    try { nextDec.close() } catch (_: Throwable) {}
+                                }
+                                return@Thread
+                            }
+
+                            val preloaded = PreloadedTrack(
+                                trackIndex = nextIdx,
+                                track = nextTrack,
+                                decoder = nextDec,
+                                info = nextInfo,
+                                cueStartSec = nextCueStart,
+                                cueEndSec = nextCueEnd,
+                                cueEndFrame = nextCueEndFrame,
+                                resolvedDuration = nextDur,
+                                loudness = nextLoudness,
+                                policyVersion = curPolicyVer,
+                                reusesCurrentDecoder = isContiguousCue
+                            )
+                            val prev = preloadedNextRef.getAndSet(preloaded)
+                            if (prev != null && !prev.reusesCurrentDecoder && prev.decoder !== snapDecoder) {
+                                try { prev.decoder.close() } catch (_: Throwable) {}
+                            }
+                            DiagnosticLogger.log(
+                                "GAPLESS",
+                                "Preloaded next (${if (nextTrack.isSmb) "SMB" else "Local"}${if (isContiguousCue) "/CUE-Contiguous" else ""}): " +
+                                    "${nextTrack.title} [${nextInfo.codecLabel} ${nextInfo.sampleRate}Hz]"
+                            )
+                        } catch (t: Throwable) {
+                            DiagnosticLogger.log("GAPLESS", "Preload error: ${t.message}")
+                        } finally {
+                            preloadInFlight.set(false)
+                        }
+                    }, "AurallisGaplessPreload").apply {
+                        isDaemon = true
+                        start()
+                    }
+                    preloadThreadRef.set(pThread)
+                }
+
+                fun handleTrackEndAndTryGapless(): Boolean {
+                    if (upnpMeta != null || producerTrack == null || !_settings.value.gaplessPlaybackEnabled) return false
+
+                    maybeStartGaplessPreload(forceNow = true)
+                    val waitDeadline = System.currentTimeMillis() + 3500L
+                    while (preloadInFlight.get() && !decodeStop.get() && !isStopped() &&
+                        decodeSeekTarget.get() == null && System.currentTimeMillis() < waitDeadline
+                    ) {
+                        try { Thread.sleep(8) } catch (_: InterruptedException) { return false }
+                    }
+                    if (decodeStop.get() || isStopped() || decodeSeekTarget.get() != null) return false
+
+                    val candidate = preloadedNextRef.get() ?: return false
+                    if (candidate.policyVersion != queuePolicyVersion.get()) {
+                        discardPreloaded()
+                        return false
+                    }
+
+                    if (candidate.info.sampleRate == info.sampleRate) {
+                        // Hold decoder swap until ring drains to <= ~200 ms so seeks on Track N stay instant right up to the end!
+                        val swapThresholdFrames = minOf(info.sampleRate / 5, chunkFrames * 8)
+                        while (dRing.availableFrames() > swapThresholdFrames && !decodeStop.get() && !isStopped() &&
+                            decodeSeekTarget.get() == null
+                        ) {
+                            try { Thread.sleep(8) } catch (_: InterruptedException) { return false }
+                        }
+                        if (decodeStop.get() || isStopped() || decodeSeekTarget.get() != null) return false
+
+                        val claimed = preloadedNextRef.getAndSet(null) ?: return false
+                        if (claimed.policyVersion != queuePolicyVersion.get() || claimed.info.sampleRate != info.sampleRate) {
+                            if (!claimed.reusesCurrentDecoder && claimed.decoder !== producerDecoder) {
+                                try { claimed.decoder.close() } catch (_: Throwable) {}
+                            }
+                            return false
+                        }
+
+                        val oldDec = producerDecoder
+                        producerDecoder = claimed.decoder
+                        activeDecoderRef.set(producerDecoder)
+                        if (!claimed.reusesCurrentDecoder && oldDec !== producerDecoder) {
+                            try { oldDec.close() } catch (_: Throwable) {}
+                        }
+                        producerTrack = claimed.track
+                        producerInfo = claimed.info
+                        producerCueStartSec = claimed.cueStartSec
+                        producerCueEndSec = claimed.cueEndSec
+                        producerCueEndFrame = claimed.cueEndFrame
+                        producerDurationSec = claimed.resolvedDuration
+                        decAbsFrames = (claimed.cueStartSec * info.sampleRate).toLong()
+                        preloadTriggeredKey = null
+                        preloadTriggeredPolicyVer = -1L
+
+                        dRing.markBoundary(
+                            GaplessTransition(
+                                nextIndex = claimed.trackIndex,
+                                nextTrack = claimed.track,
+                                nextInfo = claimed.info,
+                                cueStartSec = claimed.cueStartSec,
+                                cueEndSec = claimed.cueEndSec,
+                                resolvedDuration = claimed.resolvedDuration,
+                                loudness = claimed.loudness
+                            )
+                        )
+                        return true
+                    } else {
+                        // Sample rate differs (e.g. 44.1 kHz -> 96 kHz): DSP/DAC must reconfigure, so hand over pre-opened decoder!
+                        val claimed = preloadedNextRef.getAndSet(null)
+                        if (claimed != null && !claimed.reusesCurrentDecoder) {
+                            handedOverPreload.getAndSet(claimed)?.let { stale ->
+                                if (!stale.reusesCurrentDecoder) {
+                                    try { stale.decoder.close() } catch (_: Throwable) {}
+                                }
+                            }
+                            DiagnosticLogger.log(
+                                "GAPLESS",
+                                "Rate change (${info.sampleRate}Hz -> ${claimed.info.sampleRate}Hz): handing over pre-opened track ${claimed.track.title}"
+                            )
+                        }
+                        return false
+                    }
+                }
+
                 try {
                     while (!decodeStop.get() && !isStopped()) {
                         val sReq = decodeSeekTarget.get()
                         if (sReq != null) {
-                            decoder.seek(sReq)
-                            decAbsFrames = (sReq * info.sampleRate).toLong()
+                            // If user sought in the tiny ~200ms window after producer swapped to Track N+1, reopen Track N!
+                            if (sReq.track != null && producerTrack?.stableKey != sReq.track.stableKey) {
+                                val reopened = UnifiedAudioDecoder(ctx)
+                                val reInfo = reopened.openTrack(sReq.track)
+                                val oldDec = producerDecoder
+                                producerDecoder = reopened
+                                activeDecoderRef.set(producerDecoder)
+                                try { oldDec.close() } catch (_: Throwable) {}
+                                producerTrack = sReq.track
+                                producerInfo = reInfo
+                                producerCueStartSec = sReq.cueStartSec
+                                producerCueEndSec = sReq.cueEndSec
+                                producerCueEndFrame = sReq.cueEndFrame
+                                producerDurationSec = sReq.resolvedDuration
+                                discardPreloaded()
+                                preloadTriggeredKey = null
+                                preloadTriggeredPolicyVer = -1L
+                            }
+                            producerDecoder.seek(sReq.absSec)
+                            decAbsFrames = (sReq.absSec * info.sampleRate).toLong()
                             dRing.clearForSeek()
                             hitEof = false
                             decodeSeekTarget.compareAndSet(sReq, null)
@@ -4563,9 +5007,14 @@ object AudioPlaybackEngine {
                             try { Thread.sleep(10) } catch (_: InterruptedException) { break }
                             continue
                         }
-                        val wantFrames = if (cueEndFrame < Long.MAX_VALUE) {
-                            val remain = cueEndFrame - decAbsFrames
+
+                        maybeStartGaplessPreload(forceNow = false)
+
+                        val wantFrames = if (producerCueEndFrame < Long.MAX_VALUE) {
+                            val remain = producerCueEndFrame - decAbsFrames
                             if (remain <= 0L) {
+                                if (handleTrackEndAndTryGapless()) continue
+                                if (decodeSeekTarget.get() != null) continue
                                 dRing.markEof()
                                 hitEof = true
                                 continue
@@ -4575,7 +5024,7 @@ object AudioPlaybackEngine {
                             chunkFrames
                         }
                         val t0 = System.nanoTime()
-                        val got = decoder.readStereoFloat(decBuf, wantFrames)
+                        val got = producerDecoder.readStereoFloat(decBuf, wantFrames)
                         val dt = System.nanoTime() - t0
                         decNsSum.addAndGet(dt)
                         decCalls.incrementAndGet()
@@ -4584,6 +5033,8 @@ object AudioPlaybackEngine {
                             if (dt <= prev || decNsMax.compareAndSet(prev, dt)) break
                         }
                         if (got <= 0) {
+                            if (handleTrackEndAndTryGapless()) continue
+                            if (decodeSeekTarget.get() != null) continue
                             dRing.markEof()
                             hitEof = true
                             continue
@@ -4592,7 +5043,9 @@ object AudioPlaybackEngine {
                         dRing.writeBlocking(decBuf, got) {
                             decodeStop.get() || isStopped() || decodeSeekTarget.get() != null
                         }
-                        if (cueEndFrame < Long.MAX_VALUE && decAbsFrames >= cueEndFrame) {
+                        if (producerCueEndFrame < Long.MAX_VALUE && decAbsFrames >= producerCueEndFrame) {
+                            if (handleTrackEndAndTryGapless()) continue
+                            if (decodeSeekTarget.get() != null) continue
                             dRing.markEof()
                             hitEof = true
                         }
@@ -4683,14 +5136,6 @@ object AudioPlaybackEngine {
             val isTrackDsd = extLower == "dsf" || extLower == "dff" || info.codecLabel.startsWith("DSF") || info.codecLabel.startsWith("DFF")
             val isTrackHiRes = isTrackDsd || info.sampleRate > 48000 || info.bitsPerSample >= 24
             val isNativePassthrough = (out.effectiveMode == OutputMode.PCM && actualOutRate == info.sampleRate)
-            val resolvedDuration = when {
-                upnpMeta == null && track != null && track.isCueTrack -> {
-                    if (cueEndSec > cueStartSec) (cueEndSec - cueStartSec)
-                    else (info.durationSec - cueStartSec).coerceAtLeast(0.0)
-                }
-                info.durationSec > 0.5 -> info.durationSec
-                else -> upnpMeta?.durationSec ?: 0.0
-            }
             val inPrefix = if (upnpMeta != null) "[UPnP] " else ""
             val bitrateStr = if (info.bitrateKbps > 0) "${info.bitrateKbps} kbps" else ""
             if (upnpMeta == null && track != null) {
@@ -4699,7 +5144,7 @@ object AudioPlaybackEngine {
 
             _uiState.update {
                 it.copy(
-                    durationSec = resolvedDuration,
+                    durationSec = activeResolvedDuration,
                     inputInfo = "$inPrefix$compactIn",
                     inputBitrateInfo = bitrateStr,
                     outputInfo = "$modeLabel$tagSuffix",
@@ -4733,6 +5178,7 @@ object AudioPlaybackEngine {
 
             // 1-second live telemetry accumulators (decode / DSP / write / buffer fill)
             val sessionStartMs = System.currentTimeMillis()
+            var activeSessionStartMs = sessionStartMs
             var lastPerfLogMs = sessionStartMs
             var dspNsSum = 0L
             var dspNsMax = 0L
@@ -4744,6 +5190,65 @@ object AudioPlaybackEngine {
             var highLoadSecStreak = 0
             var pcmLoadWarnLogged = false
             var audioTrackRecoveryAttempts = 0
+
+            fun applyGaplessTransition(tr: GaplessTransition) {
+                activeTrack?.let { prevTr ->
+                    PlaybackHistoryStore.recordPlayComplete(prevTr)
+                }
+                PlaybackHistoryStore.recordPlayStart(tr.nextTrack)
+                activeTrack = tr.nextTrack
+                val liveNextIdx = _uiState.value.tracks
+                    .indexOfFirst { it.stableKey == tr.nextTrack.stableKey }
+                    .takeIf { it >= 0 } ?: tr.nextIndex
+                activeTrackIndex = liveNextIdx
+                activeCueStartSec = tr.cueStartSec
+                activeCueEndSec = tr.cueEndSec
+                activeResolvedDuration = tr.resolvedDuration
+                framesReadTotal = 0L
+                currentTrackPosSec.set(0.0)
+                activeSessionStartMs = System.currentTimeMillis()
+
+                backfillPlayedTrackFormat(tr.nextTrack, tr.nextInfo.sampleRate, tr.nextInfo.bitsPerSample)
+                currentTrackKeyForLoudness = tr.nextTrack.stableKey
+                currentTrackLoudness = tr.loudness
+                pushLivePreDsp(_settings.value.preDsp)
+
+                val nextRateKhz = formatKhzCompact(tr.nextInfo.sampleRate)
+                val nextShortCodec = when {
+                    tr.nextInfo.codecLabel.startsWith("FLAC") -> "FLAC"
+                    tr.nextInfo.codecLabel.startsWith("WAV") -> "WAV"
+                    tr.nextInfo.codecLabel.startsWith("DSF") || tr.nextInfo.codecLabel.startsWith("DFF") -> "DSD"
+                    else -> tr.nextInfo.codecLabel
+                }
+                val nextCompactIn = if (tr.nextInfo.bitsPerSample > 0) {
+                    "$nextShortCodec $nextRateKhz/${tr.nextInfo.bitsPerSample}bit"
+                } else {
+                    "$nextShortCodec $nextRateKhz"
+                }
+                val nextBitrateStr = if (tr.nextInfo.bitrateKbps > 0) "${tr.nextInfo.bitrateKbps} kbps" else ""
+                val nextExt = tr.nextTrack.extension.lowercase()
+                val nextIsDsd = nextExt == "dsf" || nextExt == "dff" ||
+                    tr.nextInfo.codecLabel.startsWith("DSF") || tr.nextInfo.codecLabel.startsWith("DFF")
+                val nextIsHiRes = nextIsDsd || tr.nextInfo.sampleRate > 48000 || tr.nextInfo.bitsPerSample >= 24
+
+                _uiState.update {
+                    it.copy(
+                        currentIndex = liveNextIdx,
+                        positionSec = 0.0,
+                        durationSec = tr.resolvedDuration,
+                        inputInfo = nextCompactIn,
+                        compactInputInfo = nextCompactIn,
+                        inputBitrateInfo = nextBitrateStr,
+                        currentTrackHiRes = nextIsHiRes,
+                        currentTrackDsd = nextIsDsd
+                    )
+                }
+                updateServiceNotification(ctx)
+                DiagnosticLogger.log(
+                    "GAPLESS",
+                    "Seamless 0-sample transition -> ${tr.nextTrack.title} (${if (tr.nextTrack.isSmb) "SMB" else "Local"}, ${tr.nextInfo.sampleRate}Hz)"
+                )
+            }
 
             out.sink.start()
             val startSink = out.sink
@@ -4760,11 +5265,27 @@ object AudioPlaybackEngine {
                     continue
                 }
 
+                // Apply any sample-exact gapless track transition reached right before the next read
+                while (true) {
+                    val tr = dRing.pollBoundaryIfReached() as? GaplessTransition ?: break
+                    applyGaplessTransition(tr)
+                }
+
                 val seekReq = pendingSeekSec.getAndSet(null)
                 if (seekReq != null) {
-                    val clampedRel = if (resolvedDuration > 0.5) seekReq.coerceIn(0.0, resolvedDuration) else seekReq.coerceAtLeast(0.0)
+                    val clampedRel = if (activeResolvedDuration > 0.5) seekReq.coerceIn(0.0, activeResolvedDuration) else seekReq.coerceAtLeast(0.0)
+                    val curCueEndFrame = if (activeCueEndSec > 0.0) (activeCueEndSec * info.sampleRate).toLong() else Long.MAX_VALUE
                     val beforeAck = decodeSeekAck.get()
-                    decodeSeekTarget.set(cueStartSec + clampedRel)
+                    decodeSeekTarget.set(
+                        DecodeSeekRequest(
+                            track = activeTrack,
+                            absSec = activeCueStartSec + clampedRel,
+                            cueStartSec = activeCueStartSec,
+                            cueEndSec = activeCueEndSec,
+                            cueEndFrame = curCueEndFrame,
+                            resolvedDuration = activeResolvedDuration
+                        )
+                    )
                     dRing.clearForSeek()
                     val seekDeadline = System.currentTimeMillis() + 2000L
                     while (decodeSeekAck.get() == beforeAck && !isStopped() && System.currentTimeMillis() < seekDeadline) {
@@ -4785,6 +5306,11 @@ object AudioPlaybackEngine {
                     isStopped() || pausedFlag.get() || pendingSeekSec.get() != null
                 }
                 if (gotFrames <= 0) {
+                    val boundary = dRing.pollBoundaryIfReached() as? GaplessTransition
+                    if (boundary != null) {
+                        applyGaplessTransition(boundary)
+                        continue
+                    }
                     if (isStopped() || pausedFlag.get() || pendingSeekSec.get() != null) {
                         continue
                     }
@@ -4857,7 +5383,10 @@ object AudioPlaybackEngine {
                             it.copy(
                                 isPlaying = false,
                                 isPaused = false,
-                                errorMessage = "処理負荷の上昇を検知したため、ノイズ防止のため安全に停止しました（出力レートやフィルターを下げてお試しください）"
+                                errorMessage = trBg(
+                                    "処理負荷の上昇を検知したため、ノイズ防止のため安全に停止しました（出力レートやフィルターを下げてお試しください）",
+                                    "Playback stopped safely to prevent noise under high CPU load (try a lighter filter or lower rate)"
+                                )
                             )
                         }
                         break
@@ -4944,7 +5473,7 @@ object AudioPlaybackEngine {
                         }
                         if (written < 0 && !isStopped() && out.sink is DirectUsbSink && !out.sink.isAlive()) {
                             DiagnosticLogger.log("USB", "Direct USB stream stopped unexpectedly (io_error / stall)")
-                            throw IllegalStateException("USB DAC との通信が中断されました（再接続または再生ボタンを押してください）")
+                            throw IllegalStateException(trBg("USB DAC との通信が中断されました（再接続または再生ボタンを押してください）", "USB DAC connection lost (reconnect or press Play)"))
                         }
                         if (written <= 0) break
                         offset += written
@@ -5009,22 +5538,22 @@ object AudioPlaybackEngine {
             // Stop decode producer cleanly BEFORE fade-out so decoder is never accessed concurrently!
             decodeStop.set(true)
 
-            if (upnpMeta == null && track != null) {
-                val listenedSec = ((System.currentTimeMillis() - sessionStartMs) / 1000.0).coerceAtLeast(0.0)
-                val durForStats = resolvedDuration.coerceAtLeast(1.0)
+            if (upnpMeta == null && activeTrack != null) {
+                val listenedSec = ((System.currentTimeMillis() - activeSessionStartMs) / 1000.0).coerceAtLeast(0.0)
+                val durForStats = activeResolvedDuration.coerceAtLeast(1.0)
                 if (completedNormally || listenedSec >= durForStats * 0.60 || listenedSec >= 35.0) {
-                    PlaybackHistoryStore.recordPlayComplete(track)
+                    PlaybackHistoryStore.recordPlayComplete(activeTrack!!)
                 } else if (isStopped() && listenedSec < durForStats * 0.20 && listenedSec < 15.0) {
-                    PlaybackHistoryStore.recordSkip(track)
+                    PlaybackHistoryStore.recordSkip(activeTrack!!)
                 }
             }
 
             // For DSD / DoP over Direct USB: execute a full cosine fade-out + parallel-pipeline silence flush
             // scaled to input sample rate (44.1k .. 192k) so the DAC receives a 100% ramped-to-zero DSD waveform
             // before seamless track handover or Alt-Setting teardown! (Skip if already paused & silent.)
-            val liveTrackIdx = track?.let { tr ->
+            val liveTrackIdx = activeTrack?.let { tr ->
                 _uiState.value.tracks.indexOfFirst { it.stableKey == tr.stableKey }
-            }?.takeIf { it >= 0 } ?: trackIndex
+            }?.takeIf { it >= 0 } ?: activeTrackIndex
             val autoNextIdx = if (completedNormally && !isStopped() && upnpMeta == null) {
                 pickNextTrackIndex(liveTrackIdx, autoAdvance = true)
             } else null
@@ -5055,7 +5584,7 @@ object AudioPlaybackEngine {
                         val bs = AurallisNative.nativeProcessFloat(nativeHandle, inFloats, chunkFrames, outBytes, out.nativeFormatCode)
                         if (bs > 0) out.sink.write(outBytes, 0, bs)
                     }
-                    if (out.isFiioNativeDsd && !willHandoverOutput && out.sink is AudioTrackSink) {
+                    if (!willHandoverOutput && out.isFiioNativeDsd && out.sink is AudioTrackSink) {
                         // Append ~60 ms of neutral 0x69 DSD silence tail before closing FiiO DSD AudioTrack
                         (out.sink as AudioTrackSink).writeFiioDsdSilence(60)
                     }
@@ -5079,7 +5608,7 @@ object AudioPlaybackEngine {
                 it.copy(
                     isPlaying = false,
                     isPaused = false,
-                    errorMessage = "再生エラー: ${e.message ?: e.javaClass.simpleName}"
+                    errorMessage = trBg("再生エラー: ${e.message ?: e.javaClass.simpleName}", "Playback Error: ${e.message ?: e.javaClass.simpleName}")
                 )
             }
             if (!_uiState.value.upnpEnabled) {
@@ -5088,13 +5617,29 @@ object AudioPlaybackEngine {
         } finally {
             decodeStop.set(true)
             decodeRing?.close()
+            preloadThreadRef.getAndSet(null)?.let { t ->
+                try { t.join(600) } catch (_: InterruptedException) {}
+            }
             decodeThread?.let { t ->
                 try { t.join(1000) } catch (_: InterruptedException) {}
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 try { hintSession?.close() } catch (_: Throwable) {}
             }
-            decoder.close()
+            val activeDec = activeDecoderRef.getAndSet(null)
+            preloadedNextRef.getAndSet(null)?.let { stale ->
+                if (!stale.reusesCurrentDecoder && stale.decoder !== activeDec) {
+                    try { stale.decoder.close() } catch (_: Throwable) {}
+                }
+            }
+            try { activeDec?.close() } catch (_: Throwable) {}
+            if (!completedNormally || isStopped()) {
+                handedOverPreload.getAndSet(null)?.let { stale ->
+                    if (!stale.reusesCurrentDecoder) {
+                        try { stale.decoder.close() } catch (_: Throwable) {}
+                    }
+                }
+            }
             try { opened?.sink?.close() } catch (_: Throwable) {}
             if (opened != null && activeSink === opened.sink) activeSink = null
         }
@@ -5111,16 +5656,16 @@ object AudioPlaybackEngine {
                             isPlaying = false,
                             isPaused = false,
                             rtSpeed = 0.0,
-                            inputInfo = if (it.upnpEnabled) "UPnP 待機中 (${UpnpAvRenderer.FRIENDLY_NAME})" else "停止中"
+                            inputInfo = if (it.upnpEnabled) trBg("UPnP 待機中 (${UpnpAvRenderer.FRIENDLY_NAME})", "UPnP Ready (${UpnpAvRenderer.FRIENDLY_NAME})") else trBg("停止中", "Stopped")
                         )
                     }
                     appContext?.let { updateServiceNotification(it) }
                     UpnpAvRenderer.notifyStateChanged()
                 }
             } else {
-                val liveTrackIdx = track?.let { tr ->
+                val liveTrackIdx = activeTrack?.let { tr ->
                     _uiState.value.tracks.indexOfFirst { it.stableKey == tr.stableKey }
-                }?.takeIf { it >= 0 } ?: trackIndex
+                }?.takeIf { it >= 0 } ?: activeTrackIndex
                 val nextIdx = pickNextTrackIndex(liveTrackIdx, autoAdvance = true)
                 if (nextIdx != null) {
                     playIndex(nextIdx)

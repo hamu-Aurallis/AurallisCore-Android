@@ -47,15 +47,19 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-enum class SettingsPage(val title: String) {
-    ROOT("設定"),
-    LIBRARY("ライブラリ"),
-    USB_DAC("出力と USB DAC"),
-    VOLUME_SAFETY("音量と保護"),
-    UPNP("UPnP レンダラー"),
-    DISPLAY("表示と操作"),
-    DIAGNOSTICS("診断・ログ出力"),
-    ABOUT("アプリ情報・アップデート")
+enum class SettingsPage(val titleJa: String, val titleEn: String) {
+    ROOT("設定", "Settings"),
+    LIBRARY("フォルダ・ライブラリ管理", "Folders & Library"),
+    PLAYBACK("再生設定", "Playback"),
+    USB_DAC("USB DAC・出力設定", "USB DAC & Output"),
+    VOLUME_SAFETY("音量・聴覚保護", "Volume & Hearing Safety"),
+    UPNP("UPnP AV レンダラー", "UPnP AV Renderer"),
+    DISPLAY("画面表示と操作", "Display & Controls"),
+    LANGUAGE("言語 / Language", "Language"),
+    DIAGNOSTICS("診断・ログ出力", "Diagnostics & Logs"),
+    ABOUT("アプリ情報・アップデート", "About & Updates");
+
+    val title: String get() = tr(titleJa, titleEn)
 }
 
 // =========================================================================
@@ -317,6 +321,39 @@ private fun NavVectorIcon(
                     cornerRadius = CornerRadius(w * 0.03f)
                 )
             }
+            "gapless" -> {
+                // Crisp monochrome seamless double-play / gapless link icon
+                val p1 = Path().apply {
+                    moveTo(w * 0.16f, h * 0.28f)
+                    lineTo(w * 0.48f, h * 0.50f)
+                    lineTo(w * 0.16f, h * 0.72f)
+                    close()
+                }
+                val p2 = Path().apply {
+                    moveTo(w * 0.52f, h * 0.28f)
+                    lineTo(w * 0.84f, h * 0.50f)
+                    lineTo(w * 0.52f, h * 0.72f)
+                    close()
+                }
+                drawPath(p1, color, style = st)
+                drawPath(p2, color, style = st)
+            }
+            "language" -> {
+                // Crisp monochrome globe logo (outer sphere, central meridian, meridian oval, equator & latitudes)
+                val cx = w * 0.50f
+                val cy = h * 0.50f
+                val r = w * 0.37f
+                drawCircle(color = color, radius = r, center = Offset(cx, cy), style = st)
+                drawOval(
+                    color = color,
+                    topLeft = Offset(cx - r * 0.50f, cy - r),
+                    size = Size(r * 1.00f, r * 2.00f),
+                    style = st
+                )
+                drawLine(color, Offset(cx - r, cy), Offset(cx + r, cy), strokeWidth = s, cap = StrokeCap.Round)
+                drawLine(color, Offset(cx - r * 0.85f, cy - r * 0.48f), Offset(cx + r * 0.85f, cy - r * 0.48f), strokeWidth = s * 0.85f, cap = StrokeCap.Round)
+                drawLine(color, Offset(cx - r * 0.85f, cy + r * 0.48f), Offset(cx + r * 0.85f, cy + r * 0.48f), strokeWidth = s * 0.85f, cap = StrokeCap.Round)
+            }
         }
     }
 }
@@ -340,9 +377,13 @@ fun AurallisNavigationDrawer(
     val versionName = remember(context) { GitHubUpdater.currentVersionName(context) }
     val updateState by GitHubUpdater.state.collectAsState()
     val usbReady = uiState.usbDacName != null && uiState.usbPermissionGranted
-    val librarySummary = remember(uiState.tracks.size, uiState.localFolders.size, uiState.smbServers.size) {
+    val librarySummary = remember(uiState.tracks.size, uiState.localFolders.size, uiState.smbServers.size, AppLocale.isEnglish) {
         val sources = uiState.localFolders.size + uiState.smbServers.size
-        if (uiState.tracks.isNotEmpty()) "${uiState.tracks.size}曲 • ソース $sources" else "フォルダ / NAS 管理"
+        if (uiState.tracks.isNotEmpty()) {
+            tr("${uiState.tracks.size}曲 • ソース $sources", "${uiState.tracks.size} tracks • $sources sources")
+        } else {
+            tr("フォルダ / NAS 管理", "Folders / NAS")
+        }
     }
 
     ModalDrawerSheet(
@@ -397,7 +438,7 @@ fun AurallisNavigationDrawer(
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                text = if (settings.lightMode) "ライト" else "ダーク",
+                                text = if (settings.lightMode) tr("ライト", "Light") else tr("ダーク", "Dark"),
                                 color = if (settings.lightMode) AurallisColors.GoldBright else AurallisColors.TextSecondary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -434,11 +475,11 @@ fun AurallisNavigationDrawer(
 
                 // Revived 5 Library Views
                 val libraryItems = listOf(
-                    Triple(LibraryView.ALBUMS, "album", "アルバム"),
-                    Triple(LibraryView.ARTISTS, "artist", "アーティスト"),
-                    Triple(LibraryView.SONGS, "song", "曲"),
-                    Triple(LibraryView.FOLDERS, "folder", "フォルダ"),
-                    Triple(LibraryView.PLAYLISTS, "playlist", "プレイリスト")
+                    Triple(LibraryView.ALBUMS, "album", tr("アルバム", "Albums")),
+                    Triple(LibraryView.ARTISTS, "artist", tr("アーティスト", "Artists")),
+                    Triple(LibraryView.SONGS, "song", tr("曲", "Songs")),
+                    Triple(LibraryView.FOLDERS, "folder", tr("フォルダ", "Folders")),
+                    Triple(LibraryView.PLAYLISTS, "playlist", tr("プレイリスト", "Playlists"))
                 )
                 libraryItems.forEach { (view, iconKind, label) ->
                     val selected = isPlayerTabActive && activeLibraryView == view
@@ -457,7 +498,7 @@ fun AurallisNavigationDrawer(
 
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "かんたん設定",
+                    text = tr("かんたん設定", "Quick Settings"),
                     color = AurallisColors.TextMuted.copy(alpha = 0.85f),
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Medium,
@@ -465,17 +506,21 @@ fun AurallisNavigationDrawer(
                     modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
                 )
 
+                val internalDsdReady = uiState.usbDacName == null && uiState.fiioDapCapabilities.dsdNativeSupported
                 DrawerDeckItem(
                     iconKind = "dac",
-                    label = "出力先",
-                    badgeText = uiState.usbDacName ?: if (uiState.fiioDapCapabilities.dsdNativeSupported) "FiiO DSD" else "内蔵出力",
-                    badgeAccent = if (usbReady || (uiState.usbDacName == null && uiState.fiioDapCapabilities.dsdNativeSupported)) AurallisColors.Emerald else AurallisColors.TextMuted,
+                    label = tr("出力先", "Output"),
+                    badgeText = uiState.usbDacName ?: when {
+                        uiState.fiioDapCapabilities.dsdNativeSupported -> "FiiO DSD"
+                        else -> tr("内蔵出力", "Built-in")
+                    },
+                    badgeAccent = if (usbReady || internalDsdReady) AurallisColors.Emerald else AurallisColors.TextMuted,
                     compact = true,
                     onClick = { onOpenSettings(SettingsPage.USB_DAC) }
                 )
                 DrawerDeckItem(
                     iconKind = "library",
-                    label = "ライブラリ管理",
+                    label = tr("ライブラリ管理", "Library"),
                     badgeText = librarySummary,
                     badgeAccent = AurallisColors.TextMuted,
                     compact = true,
@@ -483,15 +528,15 @@ fun AurallisNavigationDrawer(
                 )
                 DrawerDeckItem(
                     iconKind = "network",
-                    label = "UPnP レンダラー",
-                    badgeText = if (uiState.upnpEnabled) "稼働中" else "停止中",
+                    label = tr("UPnP レンダラー", "UPnP Renderer"),
+                    badgeText = if (uiState.upnpEnabled) tr("稼働中", "Active") else tr("停止中", "Off"),
                     badgeAccent = if (uiState.upnpEnabled) AurallisColors.IceBlue else AurallisColors.TextMuted,
                     compact = true,
                     onClick = { onOpenSettings(SettingsPage.UPNP) }
                 )
                 DrawerDeckItem(
                     iconKind = "diag",
-                    label = "診断・ログ出力",
+                    label = tr("診断・ログ出力", "Diagnostics"),
                     compact = true,
                     onClick = { onOpenSettings(SettingsPage.DIAGNOSTICS) }
                 )
@@ -508,22 +553,22 @@ fun AurallisNavigationDrawer(
                 val rel = updateState.availableRelease
                 DrawerDeckItem(
                     iconKind = "info",
-                    label = "アプリ情報・アップデート",
-                    badgeText = rel?.let { "新バージョン ${it.tagName} あり" },
+                    label = tr("アプリ情報・アップデート", "About & Updates"),
+                    badgeText = rel?.let { tr("新バージョン ${it.tagName} あり", "Update ${it.tagName}") },
                     badgeAccent = AurallisColors.GoldBright,
                     compact = true,
                     onClick = { onOpenSettings(SettingsPage.ABOUT) }
                 )
                 DrawerDeckItem(
                     iconKind = "gear",
-                    label = "設定",
+                    label = tr("設定", "Settings"),
                     highlighted = true,
                     compact = true,
                     onClick = { onOpenSettings(SettingsPage.ROOT) }
                 )
                 DrawerDeckItem(
                     iconKind = "exit",
-                    label = "終了",
+                    label = tr("終了", "Exit"),
                     danger = true,
                     compact = true,
                     onClick = {
@@ -709,6 +754,9 @@ fun SettingsOverlayScreen(
                 onPickFile = onPickFile,
                 onOpenSmb = onOpenSmb
             )
+            SettingsPage.PLAYBACK -> SettingsPlaybackPage(
+                settings = settings
+            )
             SettingsPage.USB_DAC -> SettingsUsbDacPage(
                 uiState = uiState,
                 settings = settings
@@ -720,6 +768,9 @@ fun SettingsOverlayScreen(
                 uiState = uiState
             )
             SettingsPage.DISPLAY -> SettingsDisplayPage(
+                settings = settings
+            )
+            SettingsPage.LANGUAGE -> SettingsLanguagePage(
                 settings = settings
             )
             SettingsPage.DIAGNOSTICS -> SettingsDiagnosticsPage(
@@ -751,31 +802,58 @@ private fun SettingsRootList(
     val enabledFolders = uiState.localFolders.count { it.enabled }
     val enabledSmb = uiState.smbServers.count { it.enabled }
     val librarySummary = buildList {
-        if (enabledFolders > 0) add("${enabledFolders}フォルダ")
-        if (uiState.mediaStoreEnabled) add("端末音源")
-        if (enabledSmb > 0) add("NAS ${enabledSmb}件")
-    }.ifEmpty { listOf("未設定") }.joinToString(" • ")
+        if (enabledFolders > 0) add(tr("${enabledFolders}フォルダ", "$enabledFolders folders"))
+        if (uiState.mediaStoreEnabled) add(tr("端末音源", "Device Media"))
+        if (enabledSmb > 0) add(tr("NAS ${enabledSmb}件", "$enabledSmb NAS"))
+    }.ifEmpty { listOf(tr("未設定", "Not configured")) }.joinToString(" • ")
 
     val usbConnected = uiState.usbDacName != null
     val usbPermOk = usbConnected && uiState.usbPermissionGranted
     val fiioCaps = uiState.fiioDapCapabilities
-    val dacTitle = uiState.usbDacName ?: if (fiioCaps.isFiioPlayer) fiioCaps.deviceDisplayLabel() else "内蔵オーディオ出力"
+    val dacTitle = uiState.usbDacName ?: when {
+        fiioCaps.isFiioPlayer -> fiioCaps.deviceDisplayLabel()
+        else -> tr("内蔵オーディオ出力", "Built-in Audio Output")
+    }
     val dacSummary = when {
-        usbConnected && !uiState.usbPermissionGranted -> "USB DAC 検出 • アクセス許可が必要"
-        usbPermOk && settings.useDirectUsbDriver -> "USB 直接出力 • ${settings.usbOverride.summaryText()}"
-        usbConnected -> "標準 AudioTrack 出力"
-        fiioCaps.dsdNativeSupported -> "FiiO Native DSD 対応 (最大 DSD${fiioCaps.effectiveMaxAppDsdRate})"
-        else -> if (settings.useDirectUsbDriver) "USB DAC 未接続 • 独自ドライバ待機中" else "標準 AudioTrack 出力"
+        usbConnected && !uiState.usbPermissionGranted -> tr("USB DAC 検出 • アクセス許可が必要", "USB DAC detected • Permission required")
+        usbPermOk && settings.useDirectUsbDriver -> tr("USB 直接出力 • ${settings.usbOverride.summaryText()}", "Direct USB • ${settings.usbOverride.summaryText()}")
+        usbConnected -> tr("標準 AudioTrack 出力", "Standard AudioTrack Output")
+        fiioCaps.dsdNativeSupported -> tr("FiiO Native DSD 対応 (最大 DSD${fiioCaps.effectiveMaxAppDsdRate})", "FiiO Native DSD Ready (up to DSD${fiioCaps.effectiveMaxAppDsdRate})")
+        else -> if (settings.useDirectUsbDriver) {
+            tr("USB DAC 未接続 • 独自ドライバ待機中", "No USB DAC • Direct driver ready")
+        } else {
+            tr("標準 AudioTrack 出力", "Standard AudioTrack Output")
+        }
     }
 
-    val volSummary = "上限 ${String.format("%.1f", settings.maxVolumeDb)} dB • 初回保護 ${
-        if (settings.firstConnectSafetyVolumeEnabled) "${settings.firstConnectSafetyVolumeDb.toInt()} dB" else "OFF"
-    } • SafeHeadroom ${if (settings.safeHeadroom) "ON" else "OFF"}"
+    val volSummary = tr(
+        "上限 ${String.format("%.1f", settings.maxVolumeDb)} dB • 初回保護 ${
+            if (settings.firstConnectSafetyVolumeEnabled) "${settings.firstConnectSafetyVolumeDb.toInt()} dB" else "OFF"
+        } • SafeHeadroom ${if (settings.safeHeadroom) "ON" else "OFF"}",
+        "Max ${String.format("%.1f", settings.maxVolumeDb)} dB • First-Connect ${
+            if (settings.firstConnectSafetyVolumeEnabled) "${settings.firstConnectSafetyVolumeDb.toInt()} dB" else "OFF"
+        } • SafeHeadroom ${if (settings.safeHeadroom) "ON" else "OFF"}"
+    )
 
-    val upnpSummary = if (uiState.upnpEnabled) "稼働中 • ${uiState.upnpEndpoint.ifBlank { UpnpAvRenderer.FRIENDLY_NAME }}" else "停止中"
-    val displaySummary = "${if (settings.lightMode) "ライト" else "ダーク"} • アルバム ${settings.albumGridColumns}列 • ロック画面 ${if (settings.lockScreenArtEnabled) "ON" else "OFF"}"
+    val upnpSummary = if (uiState.upnpEnabled) {
+        tr("稼働中", "Active") + " • ${uiState.upnpEndpoint.ifBlank { UpnpAvRenderer.FRIENDLY_NAME }}"
+    } else {
+        tr("停止中", "Stopped")
+    }
+    val displaySummary = tr(
+        "${if (settings.lightMode) "ライト" else "ダーク"} • アルバム ${settings.albumGridColumns}列 • ロック画面 ${if (settings.lockScreenArtEnabled) "ON" else "OFF"}",
+        "${if (settings.lightMode) "Light" else "Dark"} • ${settings.albumGridColumns} cols • Lock Screen ${if (settings.lockScreenArtEnabled) "ON" else "OFF"}"
+    )
+    val languageSummary = when (settings.appLanguage) {
+        AppLanguage.SYSTEM -> tr(
+            "端末設定 (${if (AppLocale.isEnglish) "English" else "日本語"})",
+            "System (${if (AppLocale.isEnglish) "English" else "日本語"})"
+        )
+        AppLanguage.JAPANESE -> "日本語 (Japanese)"
+        AppLanguage.ENGLISH -> "English"
+    }
     val aboutSummary = if (updateState.availableRelease != null) {
-        "v$versionName • 新版 ${updateState.availableRelease?.tagName} あり"
+        tr("v$versionName • 新版 ${updateState.availableRelease?.tagName} あり", "v$versionName • Update ${updateState.availableRelease?.tagName}")
     } else {
         "v$versionName • GNU GPLv3"
     }
@@ -792,7 +870,7 @@ private fun SettingsRootList(
             value = searchQuery,
             onValueChange = onSearchChange,
             singleLine = true,
-            placeholder = { Text("設定項目を検索", color = AurallisColors.TextMuted, fontSize = 13.5.sp) },
+            placeholder = { Text(tr("設定項目を検索", "Search settings"), color = AurallisColors.TextMuted, fontSize = 13.5.sp) },
             leadingIcon = { NavVectorIcon("search", AurallisColors.Gold, Modifier.size(18.dp)) },
             shape = RoundedCornerShape(10.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -807,7 +885,7 @@ private fun SettingsRootList(
         )
 
         // Recessed OLED Active Output Status Deck
-        if (matches("dac", "usb", "出力", "uac2", dacTitle)) {
+        if (matches("dac", "usb", "出力", "output", "uac2", dacTitle)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -848,7 +926,7 @@ private fun SettingsRootList(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "現在の出力先",
+                            text = tr("現在の出力先", "Active Output"),
                             color = AurallisColors.TextMuted,
                             fontSize = 10.5.sp
                         )
@@ -889,18 +967,18 @@ private fun SettingsRootList(
             }
         }
 
-        // Section: ライブラリ
-        val showLibFolder = matches("ライブラリ", "フォルダ", "端末", "スキャン")
-        val showLibSmb = matches("nas", "smb", "ネットワーク", "サーバー")
-        val showLibFile = matches("ファイル", "追加", "単体")
+        // Section 1: Library
+        val showLibFolder = matches("ライブラリ", "フォルダ", "端末", "スキャン", "library", "folder", "scan")
+        val showLibSmb = matches("nas", "smb", "ネットワーク", "サーバー", "network", "server")
+        val showLibFile = matches("ファイル", "追加", "単体", "file", "add")
         if (showLibFolder || showLibSmb || showLibFile) {
-            SettingsDeckGroup("ライブラリ") {
+            SettingsDeckGroup(tr("ライブラリ", "Library")) {
                 var added = false
                 if (showLibFolder) {
                     SettingsMenuItemRow(
                         iconKind = "library",
-                        title = "ライブラリ管理",
-                        subtitle = "$librarySummary（${uiState.tracks.size} 曲）",
+                        title = tr("フォルダ・ライブラリ管理", "Folders & Library"),
+                        subtitle = tr("$librarySummary（${uiState.tracks.size} 曲）", "$librarySummary (${uiState.tracks.size} tracks)"),
                         onClick = { onNavigate(SettingsPage.LIBRARY) }
                     )
                     added = true
@@ -909,8 +987,12 @@ private fun SettingsRootList(
                     if (added) SettingsDeckDivider()
                     SettingsMenuItemRow(
                         iconKind = "nas",
-                        title = "NAS / SMB サーバー",
-                        subtitle = if (uiState.smbServers.isEmpty()) "未登録" else "${uiState.smbServers.size}件登録（有効 ${enabledSmb}件）",
+                        title = tr("NAS / SMB サーバー", "NAS / SMB Servers"),
+                        subtitle = if (uiState.smbServers.isEmpty()) {
+                            tr("未登録", "Not configured")
+                        } else {
+                            tr("${uiState.smbServers.size}件登録（有効 ${enabledSmb}件）", "${uiState.smbServers.size} saved ($enabledSmb enabled)")
+                        },
                         onClick = onOpenSmb
                     )
                     added = true
@@ -919,7 +1001,7 @@ private fun SettingsRootList(
                     if (added) SettingsDeckDivider()
                     SettingsMenuItemRow(
                         iconKind = "file",
-                        title = "単体ファイルを追加",
+                        title = tr("単体ファイルを追加", "Add Single File"),
                         subtitle = "FLAC / WAV / DSF / DFF / M4A / MP3",
                         onClick = onPickFile
                     )
@@ -927,18 +1009,23 @@ private fun SettingsRootList(
             }
         }
 
-        // Section: 出力・音量
-        val showVol = matches("音量", "上限", "保護", "初回", "safeheadroom", "リミッター")
-        val showDac = matches("dac", "usb", "alt", "dop", "dsd", "オーバーライド", "ドライバ", "出力")
-        if (showVol || showDac) {
-            SettingsDeckGroup("出力・音量") {
+        // Section 2: Playback & Output
+        val showPlayback = matches("再生設定", "ギャップレス", "連続", "曲間", "無音", "再生", "gapless", "seamless", "playback")
+        val showDac = matches("dac", "usb", "alt", "dop", "dsd", "オーバーライド", "ドライバ", "出力", "許可", "ポップアップ", "output", "driver", "permission")
+        val showVol = matches("音量", "上限", "保護", "聴覚", "初回", "safeheadroom", "リミッター", "volume", "safety", "limit")
+        val showUpnp = matches("upnp", "dlna", "レンダラー", "ネットワーク", "qobuz", "bubble", "renderer", "network")
+        if (showPlayback || showDac || showVol || showUpnp) {
+            SettingsDeckGroup(tr("再生・出力", "Playback & Output")) {
                 var added = false
-                if (showVol) {
+                if (showPlayback) {
                     SettingsMenuItemRow(
-                        iconKind = "volume",
-                        title = "音量と保護",
-                        subtitle = volSummary,
-                        onClick = { onNavigate(SettingsPage.VOLUME_SAFETY) }
+                        iconKind = "gapless",
+                        title = tr("再生設定", "Playback"),
+                        subtitle = tr(
+                            "ギャップレス再生 ${if (settings.gaplessPlaybackEnabled) "ON" else "OFF"}（ローカル・NAS/SMB）",
+                            "Gapless Playback ${if (settings.gaplessPlaybackEnabled) "ON" else "OFF"} (Local & NAS/SMB)"
+                        ),
+                        onClick = { onNavigate(SettingsPage.PLAYBACK) }
                     )
                     added = true
                 }
@@ -946,28 +1033,70 @@ private fun SettingsRootList(
                     if (added) SettingsDeckDivider()
                     SettingsMenuItemRow(
                         iconKind = "dac",
-                        title = "USB DAC 詳細設定",
-                        subtitle = if (uiState.usbDacQuirkName != null) "Quirk: ${uiState.usbDacQuirkName}" else settings.usbOverride.summaryText(),
+                        title = tr("USB DAC・出力設定", "USB DAC & Output"),
+                        subtitle = if (uiState.usbDacQuirkName != null) {
+                            "Quirk: ${uiState.usbDacQuirkName}"
+                        } else {
+                            tr(
+                                "独自ドライバ ${if (settings.useDirectUsbDriver) "ON" else "OFF"} • USB自動許可 ${if (settings.autoRequestUsbPermission) "ON" else "OFF"}",
+                                "Direct Driver ${if (settings.useDirectUsbDriver) "ON" else "OFF"} • Auto USB Prompt ${if (settings.autoRequestUsbPermission) "ON" else "OFF"}"
+                            )
+                        },
                         onClick = { onNavigate(SettingsPage.USB_DAC) }
+                    )
+                    added = true
+                }
+                if (showVol) {
+                    if (added) SettingsDeckDivider()
+                    SettingsMenuItemRow(
+                        iconKind = "volume",
+                        title = tr("音量・聴覚保護", "Volume & Hearing Safety"),
+                        subtitle = volSummary,
+                        onClick = { onNavigate(SettingsPage.VOLUME_SAFETY) }
+                    )
+                    added = true
+                }
+                if (showUpnp) {
+                    if (added) SettingsDeckDivider()
+                    SettingsMenuItemRow(
+                        iconKind = "network",
+                        title = tr("UPnP AV レンダラー", "UPnP AV Renderer"),
+                        subtitle = upnpSummary,
+                        accentSubtitle = uiState.upnpEnabled,
+                        onClick = { onNavigate(SettingsPage.UPNP) }
                     )
                 }
             }
         }
 
-        // Section: ネットワーク
-        if (matches("upnp", "dlna", "レンダラー", "ネットワーク", "qobuz", "bubble")) {
-            SettingsDeckGroup("ネットワーク") {
-                SettingsMenuItemRow(
-                    iconKind = "network",
-                    title = "UPnP AV レンダラー",
-                    subtitle = upnpSummary,
-                    accentSubtitle = uiState.upnpEnabled,
-                    onClick = { onNavigate(SettingsPage.UPNP) }
-                )
+        // Section 3: Appearance & Language
+        val showDisp = matches("表示", "画面", "アルバム", "列", "スワイプ", "操作", "ライト", "ダーク", "テーマ", "外観", "ロック画面", "display", "theme", "light", "dark", "lock")
+        val showLang = matches("言語", "日本語", "英語", "language", "english", "japanese", "locale")
+        if (showDisp || showLang) {
+            SettingsDeckGroup(tr("外観・言語", "Appearance & Language")) {
+                var added = false
+                if (showDisp) {
+                    SettingsMenuItemRow(
+                        iconKind = "display",
+                        title = tr("画面表示と操作", "Display & Controls"),
+                        subtitle = displaySummary,
+                        onClick = { onNavigate(SettingsPage.DISPLAY) }
+                    )
+                    added = true
+                }
+                if (showLang) {
+                    if (added) SettingsDeckDivider()
+                    SettingsMenuItemRow(
+                        iconKind = "language",
+                        title = tr("言語 / Language", "Language"),
+                        subtitle = languageSummary,
+                        onClick = { onNavigate(SettingsPage.LANGUAGE) }
+                    )
+                }
             }
         }
 
-        // Section: アプリ・システム
+        // Section 4: System & Support
         val lifecycleOwner = LocalLifecycleOwner.current
         var batteryOptIgnored by remember(context) {
             mutableStateOf(
@@ -994,28 +1123,21 @@ private fun SettingsRootList(
             onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
         }
 
-        val showDisp = matches("表示", "アルバム", "列", "スワイプ", "操作", "ライト", "ダーク", "テーマ", "外観")
-        val showBatt = matches("バッテリー", "最適化", "バックグラウンド", "スリープ", "途切れ", "省電力", "保護")
-        val showDiag = matches("診断", "ログ", "テスト", "不具合", "出力")
-        val showAbout = matches("アップデート", "更新", "booth", "about", "バージョン", "ライセンス", "アプリ情報")
-        if (showDisp || showBatt || showDiag || showAbout) {
-            SettingsDeckGroup("アプリ・システム") {
+        val showBatt = matches("バッテリー", "最適化", "バックグラウンド", "スリープ", "途切れ", "省電力", "保護", "battery", "background")
+        val showDiag = matches("診断", "ログ", "テスト", "不具合", "出力", "diagnostics", "log", "test")
+        val showAbout = matches("アップデート", "更新", "booth", "about", "バージョン", "ライセンス", "アプリ情報", "update", "version", "license")
+        if (showBatt || showDiag || showAbout) {
+            SettingsDeckGroup(tr("システム・サポート", "System & Support")) {
                 var added = false
-                if (showDisp) {
-                    SettingsMenuItemRow(
-                        iconKind = "display",
-                        title = "表示と操作",
-                        subtitle = displaySummary,
-                        onClick = { onNavigate(SettingsPage.DISPLAY) }
-                    )
-                    added = true
-                }
                 if (showBatt) {
-                    if (added) SettingsDeckDivider()
                     SettingsMenuItemRow(
                         iconKind = "battery",
-                        title = "バッテリー最適化の除外",
-                        subtitle = if (batteryOptIgnored) "設定済み（バックグラウンド保護）" else "未設定（タップして許可）",
+                        title = tr("バックグラウンド再生保護", "Background Playback Protection"),
+                        subtitle = if (batteryOptIgnored) {
+                            tr("バッテリー最適化を除外済み（保護中）", "Battery optimization exempted (Protected)")
+                        } else {
+                            tr("未設定 • タップしてバッテリー最適化を除外", "Not exempted • Tap to exempt battery optimization")
+                        },
                         accentSubtitle = batteryOptIgnored,
                         onClick = {
                             val pkgUri = Uri.parse("package:${context.packageName}")
@@ -1046,8 +1168,12 @@ private fun SettingsRootList(
                     if (added) SettingsDeckDivider()
                     SettingsMenuItemRow(
                         iconKind = "diag",
-                        title = "診断・ログ出力",
-                        subtitle = if (uiState.audioDiagReport != null) "前回の診断レポートあり" else "USB・DSP の状態確認とファイル保存",
+                        title = tr("診断・ログ出力", "Diagnostics & Logs"),
+                        subtitle = if (uiState.audioDiagReport != null) {
+                            tr("前回の診断レポートあり", "Previous diagnostic report available")
+                        } else {
+                            tr("USB・DSP の状態確認とファイル保存", "Inspect USB/DSP status and export report")
+                        },
                         onClick = { onNavigate(SettingsPage.DIAGNOSTICS) }
                     )
                     added = true
@@ -1056,7 +1182,7 @@ private fun SettingsRootList(
                     if (added) SettingsDeckDivider()
                     SettingsMenuItemRow(
                         iconKind = "info",
-                        title = "アプリ情報・アップデート",
+                        title = tr("アプリ情報・アップデート", "About & Updates"),
                         subtitle = aboutSummary,
                         accentSubtitle = updateState.availableRelease != null,
                         onClick = { onNavigate(SettingsPage.ABOUT) }
@@ -1195,6 +1321,27 @@ private fun SettingsMenuItemRow(
 }
 
 @Composable
+private fun SettingsPlaybackPage(settings: DspSettings) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 24.dp)
+    ) {
+        SettingsSectionHeader(tr("連続再生", "Continuous Playback"))
+        SettingsToggleRow(
+            title = tr("ギャップレス再生", "Gapless Playback"),
+            subtitle = tr(
+                "次の曲をバックグラウンド先読みし、曲間を途切れずに連続再生します（ローカル・NAS/SMB 対応）",
+                "Preloads the next track in the background for seamless zero-gap transitions (Local & NAS/SMB)"
+            ),
+            checked = settings.gaplessPlaybackEnabled,
+            onCheckedChange = { AudioPlaybackEngine.updateGaplessPlaybackEnabled(it) }
+        )
+    }
+}
+
+@Composable
 private fun SettingsToggleRow(
     title: String,
     subtitle: String? = null,
@@ -1238,10 +1385,10 @@ private fun SettingsLibraryPage(
             .verticalScroll(rememberScrollState())
             .padding(bottom = 24.dp)
     ) {
-        SettingsSectionHeader("ローカルフォルダ")
+        SettingsSectionHeader(tr("ローカルフォルダ", "Local Folders"))
         if (uiState.localFolders.isEmpty()) {
             Text(
-                text = "フォルダが登録されていません",
+                text = tr("フォルダが登録されていません", "No folders added yet"),
                 color = AurallisColors.TextMuted,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
@@ -1270,11 +1417,11 @@ private fun SettingsLibraryPage(
                     TextButton(
                         onClick = { AudioPlaybackEngine.rescanLocalFolder(context, folder.id) },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) { Text("再読込", color = AurallisColors.Gold, fontSize = 12.sp) }
+                    ) { Text(tr("再読込", "Rescan"), color = AurallisColors.Gold, fontSize = 12.sp) }
                     TextButton(
                         onClick = { AudioPlaybackEngine.removeLocalFolder(context, folder.id) },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) { Text("削除", color = AurallisColors.DangerRed, fontSize = 12.sp) }
+                    ) { Text(tr("削除", "Remove"), color = AurallisColors.DangerRed, fontSize = 12.sp) }
                 }
             }
         }
@@ -1288,18 +1435,18 @@ private fun SettingsLibraryPage(
                 onClick = onPickFolder,
                 colors = ButtonDefaults.buttonColors(containerColor = AurallisColors.Gold, contentColor = AurallisColors.BgChassis),
                 modifier = Modifier.weight(1f)
-            ) { Text("フォルダを追加", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+            ) { Text(tr("フォルダを追加", "Add Folder"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
             OutlinedButton(
                 onClick = onPickFile,
                 modifier = Modifier.weight(1f)
-            ) { Text("ファイル追加", color = AurallisColors.TextPrimary, fontSize = 13.sp) }
+            ) { Text(tr("ファイル追加", "Add File"), color = AurallisColors.TextPrimary, fontSize = 13.sp) }
         }
 
         HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-        SettingsSectionHeader("端末内メディアストア")
+        SettingsSectionHeader(tr("端末内メディアストア", "Device MediaStore"))
         SettingsToggleRow(
-            title = "端末内ライブラリを含める",
-            subtitle = "Android 標準メディアストアから音源を読み込みます",
+            title = tr("端末内ライブラリを含める", "Include Device Library"),
+            subtitle = tr("Android 標準メディアストアから音源を読み込みます", "Scan audio files from Android MediaStore"),
             checked = uiState.mediaStoreEnabled,
             onCheckedChange = { enabled ->
                 if (enabled) onScanLibrary() else AudioPlaybackEngine.setMediaStoreEnabled(context, false)
@@ -1309,15 +1456,15 @@ private fun SettingsLibraryPage(
             TextButton(
                 onClick = onScanLibrary,
                 modifier = Modifier.padding(horizontal = 14.dp)
-            ) { Text("端末ライブラリを再スキャン", color = AurallisColors.Gold, fontSize = 13.sp) }
+            ) { Text(tr("端末ライブラリを再スキャン", "Rescan Device Library"), color = AurallisColors.Gold, fontSize = 13.sp) }
         }
 
         HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-        SettingsSectionHeader("ネットワーク共有 (NAS / SMB)")
+        SettingsSectionHeader(tr("ネットワーク共有 (NAS / SMB)", "Network Shares (NAS / SMB)"))
         SettingsMenuItemRow(
             iconKind = "nas",
-            title = "SMB サーバー管理",
-            subtitle = if (uiState.smbServers.isEmpty()) "未登録" else "${uiState.smbServers.size}件登録",
+            title = tr("SMB サーバー管理", "Manage SMB Servers"),
+            subtitle = if (uiState.smbServers.isEmpty()) tr("未登録", "Not configured") else tr("${uiState.smbServers.size}件登録", "${uiState.smbServers.size} saved"),
             onClick = onOpenSmb
         )
     }
@@ -1337,7 +1484,7 @@ private fun SettingsUsbDacPage(
             .verticalScroll(rememberScrollState())
             .padding(bottom = 28.dp)
     ) {
-        SettingsSectionHeader("接続中の DAC")
+        SettingsSectionHeader(tr("接続中の DAC", "Connected DAC"))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1345,7 +1492,7 @@ private fun SettingsUsbDacPage(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = uiState.usbDacName ?: "USB DAC 未接続",
+                text = uiState.usbDacName ?: tr("USB DAC 未接続", "No USB DAC Connected"),
                 color = if (uiState.usbDacName != null) AurallisColors.TextPrimary else AurallisColors.TextMuted,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
@@ -1371,7 +1518,7 @@ private fun SettingsUsbDacPage(
                 Button(
                     onClick = { AudioPlaybackEngine.requestUsbPermission(context) },
                     colors = ButtonDefaults.buttonColors(containerColor = AurallisColors.Amber, contentColor = AurallisColors.BgChassis)
-                ) { Text("USB 直接アクセスを許可", fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                ) { Text(tr("USB 直接アクセスを許可", "Grant Direct USB Access"), fontWeight = FontWeight.Bold, fontSize = 13.sp) }
             }
             if (uiState.fiioDapCapabilities.isFiioPlayer) {
                 val fc = uiState.fiioDapCapabilities
@@ -1384,7 +1531,10 @@ private fun SettingsUsbDacPage(
                 )
                 if (fc.dsdNativeSupported) {
                     Text(
-                        text = "FiiO Native DSD プロトコル検出済み (AudioTrack fmt=${fc.audioTrackDsdFormat} / 端末上限 DSD${fc.maxDsdRate})",
+                        text = tr(
+                            "FiiO Native DSD プロトコル検出済み (AudioTrack fmt=${fc.audioTrackDsdFormat} / 端末上限 DSD${fc.maxDsdRate})",
+                            "FiiO Native DSD Protocol Ready (AudioTrack fmt=${fc.audioTrackDsdFormat} / Device max DSD${fc.maxDsdRate})"
+                        ),
                         color = AurallisColors.TextSecondary,
                         fontSize = 11.5.sp,
                         fontFamily = FontFamily.Monospace
@@ -1395,17 +1545,25 @@ private fun SettingsUsbDacPage(
 
         HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
         SettingsToggleRow(
-            title = "独自 UAC2 USB ドライバ",
-            subtitle = "OS ミキサーをバイパスして USB DAC へ直接出力します",
+            title = tr("独自 UAC2 USB ドライバ", "Direct UAC2 USB Driver"),
+            subtitle = tr("OS ミキサーをバイパスして USB DAC へ直接出力します", "Bypass Android mixer and output directly to USB DAC"),
             checked = settings.useDirectUsbDriver,
             onCheckedChange = { enabled ->
                 AudioPlaybackEngine.updatePipelineSettings { it.copy(useDirectUsbDriver = enabled) }
             }
         )
+        SettingsToggleRow(
+            title = tr("DAC 接続時に USB 許可を自動表示", "Auto-Show USB Permission on DAC Connect"),
+            subtitle = tr("USB DAC 接続時に Android の USB アクセス許可ポップアップを自動で表示します", "Automatically display the Android USB permission dialog when a DAC is detected"),
+            checked = settings.autoRequestUsbPermission,
+            onCheckedChange = { enabled ->
+                AudioPlaybackEngine.updateAutoRequestUsbPermission(enabled)
+            }
+        )
 
         if (uiState.usbDacVidPid != null) {
             HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-            SettingsSectionHeader("この DAC の PEQ 紐付け")
+            SettingsSectionHeader(tr("この DAC の PEQ 紐付け", "Linked PEQ for This DAC"))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1417,7 +1575,7 @@ private fun SettingsUsbDacPage(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        if (uiState.usbDacHasAssignedPeq) "現在の PEQ で更新" else "現在の PEQ を紐付け",
+                        if (uiState.usbDacHasAssignedPeq) tr("現在の PEQ で更新", "Update Linked PEQ") else tr("現在の PEQ を紐付け", "Link Current PEQ"),
                         color = AurallisColors.Gold,
                         fontSize = 12.5.sp
                     )
@@ -1425,7 +1583,7 @@ private fun SettingsUsbDacPage(
                 if (uiState.usbDacHasAssignedPeq) {
                     OutlinedButton(
                         onClick = { AudioPlaybackEngine.clearAssignedPeqForConnectedDac() }
-                    ) { Text("解除", color = AurallisColors.DangerRed, fontSize = 12.5.sp) }
+                    ) { Text(tr("解除", "Unlink"), color = AurallisColors.DangerRed, fontSize = 12.5.sp) }
                 }
             }
         }
@@ -1440,10 +1598,10 @@ private fun SettingsUsbDacPage(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("詳細設定（手動オーバーライド）", color = AurallisColors.TextPrimary, fontSize = 14.5.sp)
+                Text(tr("詳細設定（手動オーバーライド）", "Advanced (Manual USB Overrides)"), color = AurallisColors.TextPrimary, fontSize = 14.5.sp)
                 Text(settings.usbOverride.summaryText(), color = AurallisColors.TextMuted, fontSize = 12.sp)
             }
-            Text(if (showAdvanced) "閉じる" else "開く", color = AurallisColors.Gold, fontSize = 12.sp)
+            Text(if (showAdvanced) tr("閉じる", "Hide") else tr("開く", "Show"), color = AurallisColors.Gold, fontSize = 12.sp)
         }
 
         if (showAdvanced) {
@@ -1454,19 +1612,19 @@ private fun SettingsUsbDacPage(
                     .padding(horizontal = 18.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Alt-Setting（通常は自動）", color = AurallisColors.TextSecondary, fontSize = 12.sp)
+                Text(tr("Alt-Setting（通常は自動）", "Alt-Setting (Auto recommended)"), color = AurallisColors.TextSecondary, fontSize = 12.sp)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(0 to "自動", 1 to "Alt 1", 2 to "Alt 2", 3 to "Alt 3", 4 to "Alt 4", 5 to "Alt 5").forEach { (alt, label) ->
+                    listOf(0 to tr("自動", "Auto"), 1 to "Alt 1", 2 to "Alt 2", 3 to "Alt 3", 4 to "Alt 4", 5 to "Alt 5").forEach { (alt, label) ->
                         CompactChoiceChip(label, ovr.altSetting == alt) {
                             AudioPlaybackEngine.updateUsbOverride(ovr.copy(altSetting = alt))
                         }
                     }
                 }
 
-                Text("Native DSD パッキング", color = AurallisColors.TextSecondary, fontSize = 12.sp)
+                Text(tr("Native DSD パッキング (USB DAC 専用)", "Native DSD Packing (USB DAC Only)"), color = AurallisColors.TextSecondary, fontSize = 12.sp)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1478,7 +1636,7 @@ private fun SettingsUsbDacPage(
                     }
                 }
 
-                Text("DoP 32-bit 整列位置", color = AurallisColors.TextSecondary, fontSize = 12.sp)
+                Text(tr("DoP 32-bit 整列位置", "DoP 32-bit Alignment"), color = AurallisColors.TextSecondary, fontSize = 12.sp)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1490,12 +1648,12 @@ private fun SettingsUsbDacPage(
                     }
                 }
 
-                Text("最大サンプルレート上限", color = AurallisColors.TextSecondary, fontSize = 12.sp)
+                Text(tr("最大サンプルレート上限", "Max Sample Rate Cap"), color = AurallisColors.TextSecondary, fontSize = 12.sp)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(0 to "自動", 192000 to "192k", 384000 to "384k", 768000 to "768k").forEach { (hz, label) ->
+                    listOf(0 to tr("自動", "Auto"), 192000 to "192k", 384000 to "384k", 768000 to "768k").forEach { (hz, label) ->
                         CompactChoiceChip(label, ovr.maxSampleRateHz == hz) {
                             AudioPlaybackEngine.updateUsbOverride(ovr.copy(maxSampleRateHz = hz))
                         }
@@ -1505,7 +1663,7 @@ private fun SettingsUsbDacPage(
                 if (!ovr.isDefault) {
                     TextButton(
                         onClick = { AudioPlaybackEngine.updateUsbOverride(UsbManualOverride()) }
-                    ) { Text("すべて自動に戻す", color = AurallisColors.Amber, fontSize = 12.5.sp) }
+                    ) { Text(tr("すべて自動に戻す", "Reset All to Auto"), color = AurallisColors.Amber, fontSize = 12.5.sp) }
                 }
             }
         }
@@ -1520,7 +1678,7 @@ private fun SettingsVolumeSafetyPage(settings: DspSettings) {
             .verticalScroll(rememberScrollState())
             .padding(bottom = 24.dp)
     ) {
-        SettingsSectionHeader("ボリューム上限設定")
+        SettingsSectionHeader(tr("ボリューム上限設定", "Volume Limit"))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1531,7 +1689,7 @@ private fun SettingsVolumeSafetyPage(settings: DspSettings) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("最大音量上限", color = AurallisColors.TextPrimary, fontSize = 14.5.sp)
+                Text(tr("最大音量上限", "Max Volume Ceiling"), color = AurallisColors.TextPrimary, fontSize = 14.5.sp)
                 Text(
                     text = String.format("%.1f dB", settings.maxVolumeDb),
                     color = AurallisColors.GoldBright,
@@ -1549,17 +1707,17 @@ private fun SettingsVolumeSafetyPage(settings: DspSettings) {
                 valueRange = -40f..0f
             )
             Text(
-                text = "固定出力 DAC 接続時に設定値以上の音量を禁止します",
+                text = tr("固定出力 DAC 接続時に設定値以上の音量を禁止します", "Prevents output above this ceiling on fixed-volume DACs"),
                 color = AurallisColors.TextMuted,
                 fontSize = 12.sp
             )
         }
 
         HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-        SettingsSectionHeader("初回接続時の安全音量")
+        SettingsSectionHeader(tr("初回接続時の安全音量", "First-Connect Safety Volume"))
         SettingsToggleRow(
-            title = "未登録 DAC 接続時に音量を下げる",
-            subtitle = "初めて接続された USB DAC を検知した際に安全音量へ減衰します",
+            title = tr("未登録 DAC 接続時に音量を下げる", "Attenuate Volume on New DAC"),
+            subtitle = tr("初めて接続された USB DAC を検知した際に安全音量へ減衰します", "Automatically lowers volume when an unfamiliar USB DAC is connected"),
             checked = settings.firstConnectSafetyVolumeEnabled,
             onCheckedChange = { en ->
                 AudioPlaybackEngine.updateFirstConnectSafetyVolume(en, settings.firstConnectSafetyVolumeDb)
@@ -1582,10 +1740,10 @@ private fun SettingsVolumeSafetyPage(settings: DspSettings) {
         }
 
         HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-        SettingsSectionHeader("クリッピング保護")
+        SettingsSectionHeader(tr("クリッピング保護", "Clipping Protection"))
         SettingsToggleRow(
-            title = "SafeHeadroom リミッター",
-            subtitle = "インターサンプルピークによる歪みを自動で抑制します",
+            title = tr("SafeHeadroom リミッター", "SafeHeadroom Limiter"),
+            subtitle = tr("インターサンプルピークによる歪みを自動で抑制します", "Automatically prevents inter-sample peak distortion"),
             checked = settings.safeHeadroom,
             onCheckedChange = { en ->
                 AudioPlaybackEngine.updatePipelineSettings { it.copy(safeHeadroom = en) }
@@ -1603,8 +1761,11 @@ private fun SettingsUpnpPage(uiState: PlaybackUiState) {
             .padding(bottom = 24.dp)
     ) {
         SettingsToggleRow(
-            title = "UPnP AV レンダラーを有効化",
-            subtitle = "BubbleUPnP / mconnect 等から出力先として選択できます（稼働中は内蔵プレーヤーと排他）",
+            title = tr("UPnP AV レンダラーを有効化", "Enable UPnP AV Renderer"),
+            subtitle = tr(
+                "BubbleUPnP / mconnect 等から出力先として選択できます（稼働中は内蔵プレーヤーと排他）",
+                "Select Aurallis Core from BubbleUPnP / mconnect (mutually exclusive with local player while active)"
+            ),
             checked = uiState.upnpEnabled,
             onCheckedChange = { AudioPlaybackEngine.setUpnpRendererEnabled(it) }
         )
@@ -1616,12 +1777,12 @@ private fun SettingsUpnpPage(uiState: PlaybackUiState) {
                     .padding(horizontal = 18.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("デバイス名: ${UpnpAvRenderer.FRIENDLY_NAME}", color = AurallisColors.TextPrimary, fontSize = 13.5.sp)
+                Text(tr("デバイス名", "Device Name") + ": ${UpnpAvRenderer.FRIENDLY_NAME}", color = AurallisColors.TextPrimary, fontSize = 13.5.sp)
                 if (uiState.upnpEndpoint.isNotBlank()) {
                     Text("Endpoint: ${uiState.upnpEndpoint}", color = AurallisColors.IceBlue, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                 }
                 uiState.upnpTrack?.let { t ->
-                    Text("受信中: ${t.title}", color = AurallisColors.TextSecondary, fontSize = 12.5.sp)
+                    Text(tr("受信中", "Receiving") + ": ${t.title}", color = AurallisColors.TextSecondary, fontSize = 12.5.sp)
                 }
             }
         }
@@ -1660,19 +1821,19 @@ private fun SettingsDisplayPage(settings: DspSettings) {
             .verticalScroll(rememberScrollState())
             .padding(bottom = 24.dp)
     ) {
-        SettingsSectionHeader("外観")
+        SettingsSectionHeader(tr("外観", "Appearance"))
         SettingsToggleRow(
-            title = "ライトモード",
-            subtitle = if (settings.lightMode) "ライトテーマ" else "ダークテーマ",
+            title = tr("ライトモード", "Light Mode"),
+            subtitle = if (settings.lightMode) tr("ライトテーマ", "Light Theme") else tr("ダークテーマ", "Dark Theme"),
             checked = settings.lightMode,
             onCheckedChange = { AudioPlaybackEngine.updateLightMode(it) }
         )
 
         HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-        SettingsSectionHeader("ロック画面")
+        SettingsSectionHeader(tr("ロック画面", "Lock Screen"))
         SettingsToggleRow(
-            title = "ロック画面にジャケット表示",
-            subtitle = "再生中の画面点灯時に全画面ジャケットを表示",
+            title = tr("ロック画面にジャケット表示", "Lock Screen Artwork Overlay"),
+            subtitle = tr("再生中の画面点灯時に全画面ジャケットを表示", "Show full-screen album artwork when waking the screen during playback"),
             checked = settings.lockScreenArtEnabled,
             onCheckedChange = { AudioPlaybackEngine.updateLockScreenArtEnabled(it) }
         )
@@ -1701,7 +1862,7 @@ private fun SettingsDisplayPage(settings: DspSettings) {
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        text = "他アプリ使用中も全画面表示する権限を許可 ›",
+                        text = tr("他アプリ使用中も全画面表示する権限を許可 ›", "Grant Full-Screen Display Permission ›"),
                         color = AurallisColors.GoldBright,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -1711,32 +1872,160 @@ private fun SettingsDisplayPage(settings: DspSettings) {
         }
 
         HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-        SettingsSectionHeader("ライブラリ表示")
+        SettingsSectionHeader(tr("ライブラリ表示", "Library Layout"))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("アルバム一覧の列数", color = AurallisColors.TextPrimary, fontSize = 14.5.sp)
+            Text(tr("アルバム一覧の列数", "Album Grid Columns"), color = AurallisColors.TextPrimary, fontSize = 14.5.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 (2..6).forEach { cols ->
-                    CompactChoiceChip("${cols}列", settings.albumGridColumns == cols) {
+                    CompactChoiceChip(tr("${cols}列", "$cols cols"), settings.albumGridColumns == cols) {
                         AudioPlaybackEngine.updateAlbumGridColumns(cols)
                     }
                 }
             }
-            Text("アルバム一覧上でピンチ操作でも変更できます", color = AurallisColors.TextMuted, fontSize = 12.sp)
+            Text(tr("アルバム一覧上でピンチ操作でも変更できます", "You can also pinch-zoom directly on the album grid"), color = AurallisColors.TextMuted, fontSize = 12.sp)
         }
 
         HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-        SettingsSectionHeader("ジェスチャー")
+        SettingsSectionHeader(tr("ジェスチャー", "Gestures"))
         SettingsToggleRow(
-            title = "左端スワイプでメニューを開く",
-            subtitle = "OFF 時は左上の ≡ ボタンのみで開きます",
+            title = tr("左端スワイプでメニューを開く", "Swipe From Left Edge to Open Drawer"),
+            subtitle = tr("OFF 時は左上の ≡ ボタンのみで開きます", "When OFF, use the top-left ≡ button to open the drawer"),
             checked = settings.drawerSwipeEnabled,
             onCheckedChange = { AudioPlaybackEngine.updateDrawerSwipeEnabled(it) }
         )
+    }
+}
+
+@Composable
+private fun SettingsLanguagePage(settings: DspSettings) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Hardware-deck Language Logo Banner
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(AurallisColors.BgOled)
+                .border(1.dp, AurallisColors.GoldDim, RoundedCornerShape(12.dp))
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(AurallisColors.GoldDarkBg)
+                    .border(0.75.dp, AurallisColors.Gold, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                NavVectorIcon(
+                    kind = "language",
+                    color = AurallisColors.GoldBright,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = tr("表示言語 / Language", "Display Language"),
+                    color = AurallisColors.TextPrimary,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = tr(
+                        "再生を止めずに即座に表示言語を切り替えられます",
+                        "Switch UI language instantly without interrupting playback"
+                    ),
+                    color = AurallisColors.TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+            }
+        }
+
+        val options = listOf(
+            Triple(
+                AppLanguage.SYSTEM,
+                tr("端末の言語設定に従う", "Follow System Language"),
+                tr(
+                    "現在は ${if (AppLocale.resolveIsEnglish(AppLanguage.SYSTEM)) "English" else "日本語"} を自動選択",
+                    "Currently resolves to ${if (AppLocale.resolveIsEnglish(AppLanguage.SYSTEM)) "English" else "Japanese"}"
+                )
+            ),
+            Triple(
+                AppLanguage.JAPANESE,
+                "日本語",
+                "Japanese"
+            ),
+            Triple(
+                AppLanguage.ENGLISH,
+                "English",
+                "英語"
+            )
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(AurallisColors.BgCard)
+                .border(0.75.dp, AurallisColors.BorderSubtle, RoundedCornerShape(12.dp))
+        ) {
+            options.forEachIndexed { idx, (lang, primary, secondary) ->
+                val selected = settings.appLanguage == lang
+                if (idx > 0) {
+                    HorizontalDivider(
+                        color = AurallisColors.BorderSubtle.copy(alpha = 0.65f),
+                        thickness = 0.75.dp,
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { AudioPlaybackEngine.updateAppLanguage(lang) }
+                        .background(if (selected) AurallisColors.GoldDarkBg.copy(alpha = 0.45f) else Color.Transparent)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = primary,
+                            color = if (selected) AurallisColors.GoldBright else AurallisColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                        Text(
+                            text = secondary,
+                            color = AurallisColors.TextMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .border(
+                                width = if (selected) 5.5.dp else 1.5.dp,
+                                color = if (selected) AurallisColors.GoldBright else AurallisColors.BorderControl,
+                                shape = CircleShape
+                            )
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1754,7 +2043,7 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
             val ok = DiagnosticLogger.writeToUri(context, uri, report)
             Toast.makeText(
                 context,
-                if (ok) "診断ログを保存しました" else "保存に失敗しました",
+                if (ok) tr("診断ログを保存しました", "Diagnostic log saved") else tr("保存に失敗しました", "Failed to save log"),
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -1779,7 +2068,10 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "USB DAC・再生スレッド・60秒テレメトリ履歴を収集し、不具合報告用のテキストファイルを出力します。",
+            text = tr(
+                "USB DAC・再生スレッド・60秒テレメトリ履歴を収集し、不具合報告用のテキストファイルを出力します。",
+                "Collects USB DAC, playback thread, and 60-second telemetry history into a text report for troubleshooting."
+            ),
             color = AurallisColors.TextSecondary,
             fontSize = 13.sp,
             lineHeight = 18.sp
@@ -1796,11 +2088,11 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = AurallisColors.Gold, contentColor = AurallisColors.BgChassis),
                 modifier = Modifier.weight(1f)
-            ) { Text("オーディオ診断を実行", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+            ) { Text(tr("オーディオ診断を実行", "Run Audio Diagnostics"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
 
             OutlinedButton(
                 onClick = { AudioPlaybackEngine.runSelfTest() }
-            ) { Text("DSP テスト", color = AurallisColors.TextPrimary, fontSize = 13.sp) }
+            ) { Text(tr("DSP テスト", "DSP Test"), color = AurallisColors.TextPrimary, fontSize = 13.sp) }
         }
 
         uiState.selfTestReport?.let { rep ->
@@ -1812,7 +2104,7 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
                     .border(1.dp, AurallisColors.BorderSubtle, RoundedCornerShape(10.dp))
                     .padding(12.dp)
             ) {
-                Text("DSP セルフテスト結果", color = AurallisColors.TextSecondary, fontSize = 11.5.sp)
+                Text(tr("DSP セルフテスト結果", "DSP Self-Test Result"), color = AurallisColors.TextSecondary, fontSize = 11.5.sp)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(rep, color = AurallisColors.Emerald, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
             }
@@ -1828,9 +2120,9 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("診断レポート要約", color = AurallisColors.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(tr("診断レポート要約", "Diagnostic Report Summary"), color = AurallisColors.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 if (summaryLines.isEmpty()) {
-                    Text("レポート生成完了（${uiState.audioDiagReport.length} 文字）", color = AurallisColors.TextSecondary, fontSize = 12.sp)
+                    Text(tr("レポート生成完了（${uiState.audioDiagReport.length} 文字）", "Report ready (${uiState.audioDiagReport.length} chars)"), color = AurallisColors.TextSecondary, fontSize = 12.sp)
                 } else {
                     summaryLines.forEach { line ->
                         Text(line, color = AurallisColors.TextSecondary, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
@@ -1842,13 +2134,13 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
                         onClick = { showFullReportDialog = true },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) { Text("詳細を見る", color = AurallisColors.TextPrimary, fontSize = 12.sp) }
+                    ) { Text(tr("詳細を見る", "View Full"), color = AurallisColors.TextPrimary, fontSize = 12.sp) }
 
                     OutlinedButton(
                         onClick = { saveDiagLauncher.launch(DiagnosticLogger.suggestedFileName()) },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) { Text("保存 (.txt)", color = AurallisColors.Gold, fontSize = 12.sp) }
+                    ) { Text(tr("保存 (.txt)", "Save (.txt)"), color = AurallisColors.Gold, fontSize = 12.sp) }
 
                     OutlinedButton(
                         onClick = {
@@ -1861,13 +2153,13 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
                                     putExtra(Intent.EXTRA_STREAM, uri)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
-                                context.startActivity(Intent.createChooser(intent, "診断ログを共有"))
+                                context.startActivity(Intent.createChooser(intent, tr("診断ログを共有", "Share Diagnostic Log")))
                             } catch (t: Throwable) {
-                                Toast.makeText(context, "共有エラー: ${t.message}", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, tr("共有エラー: ${t.message}", "Share error: ${t.message}"), Toast.LENGTH_SHORT).show()
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) { Text("共有", color = AurallisColors.TextPrimary, fontSize = 12.sp) }
+                    ) { Text(tr("共有", "Share"), color = AurallisColors.TextPrimary, fontSize = 12.sp) }
                 }
             }
         }
@@ -1877,10 +2169,13 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
         AlertDialog(
             onDismissRequest = { showStopConfirm = false },
             containerColor = AurallisColors.BgDialog,
-            title = { Text("再生を停止して診断しますか？", color = AurallisColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text(tr("再生を停止して診断しますか？", "Pause Playback for Diagnostics?"), color = AurallisColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
-                    "USB DAC の詳細情報を取得するため、現在の再生を一時停止します（直前までの 60 秒テレメトリ履歴はレポートに記録されます）。",
+                    tr(
+                        "USB DAC の詳細情報を取得するため、現在の再生を一時停止します（直前までの 60 秒テレメトリ履歴はレポートに記録されます）。",
+                        "Playback will pause temporarily to probe audio outputs (the last 60 seconds of live telemetry will be included in the report)."
+                    ),
                     color = AurallisColors.TextSecondary,
                     fontSize = 13.sp,
                     lineHeight = 18.sp
@@ -1890,11 +2185,11 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
                 TextButton(onClick = {
                     showStopConfirm = false
                     AudioPlaybackEngine.runAudioDiagnostics()
-                }) { Text("診断を実行", color = AurallisColors.GoldBright, fontWeight = FontWeight.Bold) }
+                }) { Text(tr("診断を実行", "Run Diagnostics"), color = AurallisColors.GoldBright, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { showStopConfirm = false }) {
-                    Text("キャンセル", color = AurallisColors.TextSecondary)
+                    Text(tr("キャンセル", "Cancel"), color = AurallisColors.TextSecondary)
                 }
             }
         )
@@ -1904,7 +2199,7 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
         AlertDialog(
             onDismissRequest = { showFullReportDialog = false },
             containerColor = AurallisColors.BgDialog,
-            title = { Text("診断レポート全文", color = AurallisColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text(tr("診断レポート全文", "Full Diagnostic Report"), color = AurallisColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Box(
                     modifier = Modifier
@@ -1926,7 +2221,7 @@ private fun SettingsDiagnosticsPage(uiState: PlaybackUiState) {
             },
             confirmButton = {
                 TextButton(onClick = { showFullReportDialog = false }) {
-                    Text("閉じる", color = AurallisColors.GoldBright, fontWeight = FontWeight.Bold)
+                    Text(tr("閉じる", "Close"), color = AurallisColors.GoldBright, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -1976,13 +2271,16 @@ private fun SettingsAboutPage() {
                 )
             }
             Text(
-                text = "ライセンス: GNU GPLv3（オープンソース）",
+                text = tr("ライセンス: GNU GPLv3（オープンソース）", "License: GNU GPLv3 (Open Source)"),
                 color = AurallisColors.TextMuted,
                 fontSize = 11.5.sp
             )
             HorizontalDivider(color = AurallisColors.BorderSubtle.copy(alpha = 0.7f))
             Text(
-                text = "Windows 版 Aurallis Core のオーディオ処理基盤を Android 向けに移植した音楽プレーヤーです。独自 UAC2 USB DAC 直接出力、リアルタイム PCM / DSD 変換、12バンド PEQ、真空管・純A級アンプを模した Organic Engine、ローカル・NAS(SMB)・UPnP 再生に対応しています。",
+                text = tr(
+                    "Windows 版 Aurallis Core のオーディオ処理基盤を Android 向けに移植した音楽プレーヤーです。独自 UAC2 USB DAC 直接出力、リアルタイム PCM / DSD 変換、12バンド PEQ、真空管・純A級アンプを模した Organic Engine、ローカル・NAS(SMB)・UPnP 再生に対応しています。",
+                    "An audiophile music player bringing the Aurallis Core 64-bit FP64 audio engine to Android. Supports direct UAC2 USB DAC output, FiiO DAP native DSD output, real-time PCM/DSD conversion, 12-band PEQ, Organic Engine, and Local / NAS (SMB) / UPnP playback."
+                ),
                 color = AurallisColors.TextSecondary,
                 fontSize = 12.5.sp,
                 lineHeight = 19.sp
@@ -1990,7 +2288,7 @@ private fun SettingsAboutPage() {
         }
 
         // Update Check Deck
-        AurallisCard(title = "アップデート") {
+        AurallisCard(title = tr("アップデート", "Updates")) {
             if (updateState.downloading) {
                 LinearProgressIndicator(
                     progress = { updateState.downloadProgress.coerceIn(0f, 1f) },
@@ -2009,7 +2307,7 @@ private fun SettingsAboutPage() {
                     enabled = !updateState.checking && !updateState.downloading,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(if (updateState.checking) "確認中..." else "更新を確認", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                    Text(if (updateState.checking) tr("確認中...", "Checking...") else tr("更新を確認", "Check for Updates"), color = AurallisColors.TextPrimary, fontSize = 13.sp)
                 }
                 updateState.availableRelease?.let { rel ->
                     Button(
@@ -2017,7 +2315,7 @@ private fun SettingsAboutPage() {
                         enabled = !updateState.downloading,
                         colors = ButtonDefaults.buttonColors(containerColor = AurallisColors.Gold, contentColor = AurallisColors.BgChassis),
                         modifier = Modifier.weight(1f)
-                    ) { Text("${rel.tagName} を更新", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                    ) { Text(tr("${rel.tagName} を更新", "Update ${rel.tagName}"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                 }
             }
             if (updateState.needInstallPermission) {
@@ -2030,15 +2328,18 @@ private fun SettingsAboutPage() {
                         context.startActivity(intent)
                     } catch (_: Throwable) {}
                 }) {
-                    Text("不明なアプリのインストール許可を開く", color = AurallisColors.Amber, fontSize = 12.5.sp)
+                    Text(tr("不明なアプリのインストール許可を開く", "Allow Unknown App Installs"), color = AurallisColors.Amber, fontSize = 12.5.sp)
                 }
             }
         }
 
         // Developer Support & Links Card
-        AurallisCard(title = "開発者への支援・リンク", accent = AurallisColors.Gold) {
+        AurallisCard(title = tr("開発者への支援・リンク", "Support & Links"), accent = AurallisColors.Gold) {
             Text(
-                text = "Aurallis Core は個人で開発・無償公開しているプロジェクトです。いただいたご支援は検証用 USB DAC の確保や開発環境の維持に大切に使わせていただいております。アプリを気に入っていただけましたら、BOOTH からご支援を頂けると今後の開発の大きな励みになります。",
+                text = tr(
+                    "Aurallis Core は個人で開発・無償公開しているプロジェクトです。いただいたご支援は検証用 USB DAC の確保や開発環境の維持に大切に使わせていただいております。アプリを気に入っていただけましたら、BOOTH からご支援を頂けると今後の開発の大きな励みになります。",
+                    "Aurallis Core is an independently developed, free open-source project. Your support helps fund test USB DAC hardware and ongoing development. If you enjoy the app, supporting via BOOTH is greatly appreciated."
+                ),
                 color = AurallisColors.TextSecondary,
                 fontSize = 12.5.sp,
                 lineHeight = 19.sp
@@ -2053,7 +2354,7 @@ private fun SettingsAboutPage() {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AurallisColors.Gold, contentColor = AurallisColors.BgChassis),
                     modifier = Modifier.weight(1f)
-                ) { Text("BOOTH で支援する", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                ) { Text(tr("BOOTH で支援する", "Support on BOOTH"), fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                 OutlinedButton(
                     onClick = {
                         try {

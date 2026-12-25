@@ -42,15 +42,16 @@ data class FiioDapCapabilities(
     }
 
     fun deviceDisplayLabel(): String {
-        if (!isFiioPlayer) return "本体・標準オーディオ出力"
+        if (!isFiioPlayer) return tr("本体・標準オーディオ出力", "Built-in Audio Output")
         val parts = buildList {
             if (dsdNativeSupported && maxDsdRate > 0) add("DSD${effectiveMaxAppDsdRate}")
             if (maxPcmSampleRate > 0) add("PCM ${maxPcmSampleRate / 1000}kHz")
         }
+        val dacTag = tr("FiiO 内蔵 DAC", "FiiO Internal DAC")
         return if (parts.isNotEmpty()) {
-            "FiiO 内蔵 DAC (${parts.joinToString(" / ")})"
+            "$dacTag (${parts.joinToString(" / ")})"
         } else {
-            "FiiO 内蔵 DAC"
+            dacTag
         }
     }
 

@@ -581,14 +581,14 @@ fun PeqBandsControlCard(
     }
 
     AurallisCard(
-        title = "パラメトリック EQ",
+        title = tr("パラメトリック EQ", "Parametric EQ"),
         trailing = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "有効 $activeBandCount/${pre.bands.size}",
+                    text = tr("有効 $activeBandCount/${pre.bands.size}", "Active $activeBandCount/${pre.bands.size}"),
                     color = AurallisColors.TextMuted,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
@@ -611,7 +611,7 @@ fun PeqBandsControlCard(
                         .padding(horizontal = 9.dp, vertical = 3.5.dp)
                 ) {
                     Text(
-                        text = if (compactMode) "全バンド表示" else "縮小表示",
+                        text = if (compactMode) tr("全バンド表示", "Show All") else tr("縮小表示", "Compact"),
                         color = AurallisColors.TextPrimary,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium
@@ -638,7 +638,7 @@ fun PeqBandsControlCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("プリアンプ", color = AurallisColors.TextMuted, fontSize = 10.5.sp)
+                Text(tr("プリアンプ", "Preamp"), color = AurallisColors.TextMuted, fontSize = 10.5.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -652,7 +652,7 @@ fun PeqBandsControlCard(
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = "自動補正",
+                            text = tr("自動補正", "Auto"),
                             color = AurallisColors.TextSecondary.copy(alpha = 0.85f),
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Medium
@@ -863,7 +863,7 @@ fun PeqBandsControlCard(
                             fontFamily = FontFamily.Monospace
                         )
                         PeqButton(
-                            label = if (expanded) "詳細 ▲" else "詳細 ▼",
+                            label = if (expanded) tr("詳細 ▲", "Details ▲") else tr("詳細 ▼", "Details ▼"),
                             highlighted = expanded,
                             subtle = !expanded,
                             modifier = Modifier.heightIn(min = 28.dp)
@@ -917,7 +917,7 @@ fun PeqBandsControlCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("タイプ", color = AurallisColors.TextMuted, fontSize = 10.sp)
+                                Text(tr("タイプ", "Type"), color = AurallisColors.TextMuted, fontSize = 10.sp)
                                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     listOf(1 to "LS", 0 to "PK", 2 to "HS").forEach { (typeId, label) ->
                                         val activeType = band.type == typeId
@@ -956,7 +956,7 @@ fun PeqBandsControlCard(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("周波数 (±${stepInt} Hz)", color = AurallisColors.TextMuted, fontSize = 10.sp)
+                                Text(tr("周波数 (±${stepInt} Hz)", "Freq (±${stepInt} Hz)"), color = AurallisColors.TextMuted, fontSize = 10.sp)
                                 Text(
                                     text = "${band.freqHz.roundToInt()} Hz",
                                     color = if (band.enabled) AurallisColors.IceBlue else AurallisColors.TextMuted,
@@ -1001,7 +1001,7 @@ fun PeqBandsControlCard(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Q 値 (±0.1)", color = AurallisColors.TextMuted, fontSize = 10.sp)
+                                Text(tr("Q 値 (±0.1)", "Q (±0.1)"), color = AurallisColors.TextMuted, fontSize = 10.sp)
                                 Text(
                                     text = String.format("%.1f", band.q),
                                     color = if (band.enabled) AurallisColors.TextPrimary else AurallisColors.TextMuted,

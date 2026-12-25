@@ -90,10 +90,12 @@ data class SmbServerConfig(
 
 const val FAVORITES_PLAYLIST_ID = "__favorites__"
 
-enum class RepeatMode(val id: Int, val label: String) {
-    OFF(0, "リピート OFF"),
-    ALL(1, "全曲リピート"),
-    ONE(2, "1曲リピート")
+enum class RepeatMode(val id: Int, private val labelJa: String, private val labelEn: String) {
+    OFF(0, "リピート OFF", "Repeat Off"),
+    ALL(1, "全曲リピート", "Repeat All"),
+    ONE(2, "1曲リピート", "Repeat One");
+
+    val label: String get() = tr(labelJa, labelEn)
 }
 
 data class UserPlaylist(
@@ -148,18 +150,22 @@ enum class TargetRateMode(val mult: Int, val label: String) {
     X16(16, "16x (705.6 / 768 kHz) [USB UAC2]")
 }
 
-enum class DsdBaseFamily(val code: Int, val label: String) {
-    AUTO(0, "自動 (音源に合わせる: 44.1k / 48k)"),
-    FIXED_44K(1, "44.1 kHz 系固定 (標準 DSD・互換性優先)"),
-    FIXED_48K(2, "48 kHz 系固定 (48k / 96k 系)")
+enum class DsdBaseFamily(val code: Int, private val labelJa: String, private val labelEn: String) {
+    AUTO(0, "自動 (音源に合わせる: 44.1k / 48k)", "Auto (Match Source: 44.1k / 48k)"),
+    FIXED_44K(1, "44.1 kHz 系固定 (標準 DSD・互換性優先)", "Fixed 44.1 kHz Family (Standard DSD)"),
+    FIXED_48K(2, "48 kHz 系固定 (48k / 96k 系)", "Fixed 48 kHz Family (48k / 96k)");
+
+    val label: String get() = tr(labelJa, labelEn)
 }
 
 enum class OrganicTopology(
     val id: String,
-    val label: String,
+    private val labelJa: String,
+    private val labelEn: String,
     val pcTitle: String,
     val shortBadge: String,
-    val desc: String,
+    private val descJa: String,
+    private val descEn: String,
     val recDrive: Double,
     val recIron: Double,
     val recHarmonic: Double,
@@ -169,10 +175,12 @@ enum class OrganicTopology(
 ) {
     WARM(
         id = "aura-tube-warm",
-        label = "SET 真空管 (Warm)",
+        labelJa = "SET 真空管 (Warm)",
+        labelEn = "SET Tube (Warm)",
         pcTitle = "aura-tube-warm",
         shortBadge = "SET",
-        desc = "直熱三極管風・豊かなH2の艶と温かみ",
+        descJa = "直熱三極管風・豊かなH2の艶と温かみ",
+        descEn = "DHT triode-inspired warmth with rich H2 sheen",
         recDrive = 45.0,
         recIron = 40.0,
         recHarmonic = 45.0,
@@ -182,10 +190,12 @@ enum class OrganicTopology(
     ),
     RICH(
         id = "aura-tube-rich",
-        label = "POWER 真空管 (Rich)",
+        labelJa = "POWER 真空管 (Rich)",
+        labelEn = "POWER Tube (Rich)",
         pcTitle = "aura-tube-rich",
         shortBadge = "POWER",
-        desc = "A級パワー管＋大型鉄芯トランス風・立体感と太さ",
+        descJa = "A級パワー管＋大型鉄芯トランス風・立体感と太さ",
+        descEn = "Class-A power tube & iron transformer weight and depth",
         recDrive = 50.0,
         recIron = 55.0,
         recHarmonic = 55.0,
@@ -195,17 +205,22 @@ enum class OrganicTopology(
     ),
     CLASS_A(
         id = "aura-classa-pure",
-        label = "純A級半導体 (Pure)",
+        labelJa = "純A級半導体 (Pure)",
+        labelEn = "Pure Class-A (Pure)",
         pcTitle = "aura-classa-pure",
         shortBadge = "CLASS A",
-        desc = "ディスクリート純A級・超低IMDと高透明感",
+        descJa = "ディスクリート純A級・超低IMDと高透明感",
+        descEn = "Discrete pure Class-A transparency with ultra-low IMD",
         recDrive = 50.0,
         recIron = 35.0,
         recHarmonic = 45.0,
         sweetDrive = 35..70,
         sweetIron = 20..55,
         sweetHarmonic = 35..55
-    )
+    );
+
+    val label: String get() = tr(labelJa, labelEn)
+    val desc: String get() = tr(descJa, descEn)
 }
 
 data class OrganicSettings(
@@ -217,9 +232,11 @@ data class OrganicSettings(
     val voicing: Boolean = true
 )
 
-enum class LoudnessNormMode(val code: Int, val label: String) {
-    TRACK(0, "曲ごと（一定）"),
-    DYNAMIC(1, "動的（リアルタイム）")
+enum class LoudnessNormMode(val code: Int, private val labelJa: String, private val labelEn: String) {
+    TRACK(0, "曲ごと（一定）", "Per Track (Fixed)"),
+    DYNAMIC(1, "動的（リアルタイム）", "Dynamic (Real-Time)");
+
+    val label: String get() = tr(labelJa, labelEn)
 }
 
 data class PeqBandState(
@@ -265,6 +282,16 @@ data class PreDspSettings(
     }
 }
 
+enum class AppLanguage(val code: String) {
+    SYSTEM("system"),
+    JAPANESE("ja"),
+    ENGLISH("en");
+
+    companion object {
+        fun fromCode(code: String?): AppLanguage = entries.firstOrNull { it.code == code } ?: SYSTEM
+    }
+}
+
 data class DspSettings(
     val outputMode: OutputMode = OutputMode.PCM,
     val targetRateMode: TargetRateMode = TargetRateMode.X4,
@@ -280,6 +307,9 @@ data class DspSettings(
     val firstConnectSafetyVolumeEnabled: Boolean = true,
     val firstConnectSafetyVolumeDb: Double = -40.0,
     val usbOverride: UsbManualOverride = UsbManualOverride(),
+    val autoRequestUsbPermission: Boolean = true,
+    val gaplessPlaybackEnabled: Boolean = true,
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val upnpRendererEnabled: Boolean = false,
     val drawerSwipeEnabled: Boolean = true, // Enabled by default for quick drawer access from left edge
     val albumGridColumns: Int = 2, // User-adjustable 2..6 columns via pinch zoom or drawer setting
@@ -362,28 +392,30 @@ data class SpectrumTelemetry(
 
 object PresetCatalog {
     // Lightweight & mid-weight mobile-safe filters (4M taps excluded)
-    val filters = listOf(
-        "aura-dpss-gauss-medium" to "aura-dpss-gauss-medium (バランス・軽量)",
-        "aura-apod-minimax-Linear" to "aura-apod-minimax-Linear (直線位相)",
-        "aura-apod-minimax-Inter" to "aura-apod-minimax-Inter (中間位相)",
-        "aura-apod-minimax-Min" to "aura-apod-minimax-Min (最小位相)",
-        "aura-dpss-gauss-long" to "aura-dpss-gauss-long (高精度)",
-        "aura-hires-clean-Inter" to "aura-hires-clean-Inter (ハイレゾ最適)",
-        "aura-analog-asym-transient" to "aura-analog-asym-transient (アナログ過渡)",
-        "aura-analog-nonring-gauss" to "aura-analog-nonring-gauss (ノンリンギング)",
-        "aura-analog-adaptive-transient" to "aura-analog-adaptive-transient (非LTI適応)",
-        "casc-sinc-short-Linear" to "casc-sinc-short-Linear (超軽量)"
-    )
+    val filters: List<Pair<String, String>>
+        get() = listOf(
+            "aura-dpss-gauss-medium" to tr("aura-dpss-gauss-medium (バランス・軽量)", "aura-dpss-gauss-medium (Balanced / Light)"),
+            "aura-apod-minimax-Linear" to tr("aura-apod-minimax-Linear (直線位相)", "aura-apod-minimax-Linear (Linear Phase)"),
+            "aura-apod-minimax-Inter" to tr("aura-apod-minimax-Inter (中間位相)", "aura-apod-minimax-Inter (Intermediate Phase)"),
+            "aura-apod-minimax-Min" to tr("aura-apod-minimax-Min (最小位相)", "aura-apod-minimax-Min (Minimum Phase)"),
+            "aura-dpss-gauss-long" to tr("aura-dpss-gauss-long (高精度)", "aura-dpss-gauss-long (High Precision)"),
+            "aura-hires-clean-Inter" to tr("aura-hires-clean-Inter (ハイレゾ最適)", "aura-hires-clean-Inter (Hi-Res Clean)"),
+            "aura-analog-asym-transient" to tr("aura-analog-asym-transient (アナログ過渡)", "aura-analog-asym-transient (Analog Transient)"),
+            "aura-analog-nonring-gauss" to tr("aura-analog-nonring-gauss (ノンリンギング)", "aura-analog-nonring-gauss (Non-Ringing)"),
+            "aura-analog-adaptive-transient" to tr("aura-analog-adaptive-transient (非LTI適応)", "aura-analog-adaptive-transient (Adaptive Non-LTI)"),
+            "casc-sinc-short-Linear" to tr("casc-sinc-short-Linear (超軽量)", "casc-sinc-short-Linear (Ultra-Light)")
+        )
 
     // Lightweight SDM5/SDM7 modulators (Trellis / 512x excluded)
-    val modulators = listOf(
-        "sdm7-balanced" to "SDM7 Balanced (推奨)",
-        "sdm7-light" to "SDM7 Light (省電力)",
-        "sdm7-ultra-light" to "SDM7 Ultra-Light (最軽量)",
-        "sdm7-precision" to "SDM7 Precision (高精度)",
-        "sdm5-balanced" to "SDM5 Balanced (5次・軽量)",
-        "sdm5-light" to "SDM5 Light (5次・省電力)"
-    )
+    val modulators: List<Pair<String, String>>
+        get() = listOf(
+            "sdm7-balanced" to tr("SDM7 Balanced (推奨)", "SDM7 Balanced (Recommended)"),
+            "sdm7-light" to tr("SDM7 Light (省電力)", "SDM7 Light (Power-Saving)"),
+            "sdm7-ultra-light" to tr("SDM7 Ultra-Light (最軽量)", "SDM7 Ultra-Light (Lightest)"),
+            "sdm7-precision" to tr("SDM7 Precision (高精度)", "SDM7 Precision (High Precision)"),
+            "sdm5-balanced" to tr("SDM5 Balanced (5次・軽量)", "SDM5 Balanced (5th-Order Light)"),
+            "sdm5-light" to tr("SDM5 Light (5次・省電力)", "SDM5 Light (5th-Order Low-Power)")
+        )
 
     val pcmShapers = listOf(
         "shaper-9" to "9th-Order Shaper (176.4k+)",

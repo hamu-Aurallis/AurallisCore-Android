@@ -572,7 +572,7 @@ private fun AurallisRootApp() {
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "閉じる",
+                                text = tr("閉じる", "Close"),
                                 color = AurallisColors.GoldBright,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -657,7 +657,7 @@ private fun AurallisRootApp() {
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "元に戻す",
+                        text = tr("元に戻す", "Undo"),
                         color = AurallisColors.GoldBright,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -687,7 +687,7 @@ private fun AurallisRootApp() {
                 containerColor = AurallisColors.BgDialog,
                 title = {
                     Text(
-                        text = "新しいバージョン ${availableRel.tagName} があります",
+                        text = tr("新しいバージョン ${availableRel.tagName} があります", "New version ${availableRel.tagName} available"),
                         color = AurallisColors.GoldBright,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
@@ -718,7 +718,7 @@ private fun AurallisRootApp() {
                                 color = AurallisColors.Gold
                             )
                             Text(
-                                text = "ダウンロード中... ${(updateState.downloadProgress * 100).roundToInt()}%",
+                                text = tr("ダウンロード中... ${(updateState.downloadProgress * 100).roundToInt()}%", "Downloading... ${(updateState.downloadProgress * 100).roundToInt()}%"),
                                 color = AurallisColors.Gold,
                                 fontSize = 11.sp
                             )
@@ -733,7 +733,7 @@ private fun AurallisRootApp() {
                                     context.startActivity(intent)
                                 } catch (_: Throwable) {}
                             }) {
-                                Text("不明なアプリのインストール許可を開く", color = AurallisColors.Amber, fontSize = 12.sp)
+                                Text(tr("不明なアプリのインストール許可を開く", "Open Install Unknown Apps Permission"), color = AurallisColors.Amber, fontSize = 12.sp)
                             }
                         }
                     }
@@ -744,7 +744,7 @@ private fun AurallisRootApp() {
                         onClick = { GitHubUpdater.downloadAndInstall(context, availableRel) }
                     ) {
                         Text(
-                            text = if (updateState.downloading) "更新中..." else "今すぐ更新",
+                            text = if (updateState.downloading) tr("更新中...", "Updating...") else tr("今すぐ更新", "Update Now"),
                             color = AurallisColors.GoldBright,
                             fontWeight = FontWeight.Bold
                         )
@@ -755,7 +755,7 @@ private fun AurallisRootApp() {
                         enabled = !updateState.downloading,
                         onClick = { dismissedUpdateTag = availableRel.tagName }
                     ) {
-                        Text("あとで", color = AurallisColors.TextSecondary)
+                        Text(tr("あとで", "Later"), color = AurallisColors.TextSecondary)
                     }
                 }
             )
@@ -768,7 +768,7 @@ private fun AurallisRootApp() {
                 containerColor = AurallisColors.BgDialog,
                 title = {
                     Text(
-                        text = "安全音量保護が作動しました",
+                        text = tr("安全音量保護が作動しました", "Safe Volume Protection Activated"),
                         color = AurallisColors.Amber,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
@@ -783,7 +783,10 @@ private fun AurallisRootApp() {
                             lineHeight = 19.sp
                         )
                         Text(
-                            text = "現在の音量: ${String.format("%.1f dB", settings.volumeDb)}（「設定 → 音量と保護」からこの機能を OFF にできます）",
+                            text = tr(
+                                "現在の音量: ${String.format("%.1f dB", settings.volumeDb)}（「設定 → 音量と保護」からこの機能を OFF にできます）",
+                                "Current volume: ${String.format("%.1f dB", settings.volumeDb)} (Disable in Settings → Volume & Protection)"
+                            ),
                             color = AurallisColors.TextSecondary,
                             fontSize = 11.5.sp,
                             lineHeight = 16.sp
@@ -792,7 +795,7 @@ private fun AurallisRootApp() {
                 },
                 confirmButton = {
                     TextButton(onClick = { AudioPlaybackEngine.dismissSafetyNotice() }) {
-                        Text("確認", color = AurallisColors.GoldBright, fontWeight = FontWeight.Bold)
+                        Text(tr("確認", "OK"), color = AurallisColors.GoldBright, fontWeight = FontWeight.Bold)
                     }
                 }
             )
@@ -853,7 +856,7 @@ private fun HomeControlTab(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "← 戻る",
+                        text = tr("← 戻る", "← Back"),
                         color = AurallisColors.GoldBright,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -879,19 +882,26 @@ private fun HomeControlTab(
 
     val usbReady = uiState.usbDacName != null && uiState.usbPermissionGranted
     val fiioCaps = uiState.fiioDapCapabilities
-    val fiioActiveTarget = fiioCaps.isFiioPlayer && (uiState.usbDacName == null || !settings.useDirectUsbDriver)
+    val internalActive = uiState.usbDacName == null || !settings.useDirectUsbDriver
+    val fiioActiveTarget = fiioCaps.isFiioPlayer && internalActive
     val fiioNativeDsdTarget = fiioActiveTarget && fiioCaps.dsdNativeSupported
-    val plannedOutput = remember(settings.outputMode, settings.targetRateMode, settings.dsdBaseFamily, fiioNativeDsdTarget) {
+    val isEnglish = AppLocale.isEnglish
+    val plannedOutput = remember(
+        settings.outputMode,
+        settings.targetRateMode,
+        settings.dsdBaseFamily,
+        fiioNativeDsdTarget,
+        isEnglish
+    ) {
         if (settings.outputMode == OutputMode.PCM) {
             "PCM ${settings.targetRateMode.label.substringBefore(" [").substringBefore(" ★")}"
         } else {
-            val fam = if (fiioNativeDsdTarget && FiioDapSupport.dsdRateForMode(settings.outputMode) != null) {
-                "44.1kHz系 / FiiO"
-            } else {
-                when (settings.dsdBaseFamily) {
-                    DsdBaseFamily.FIXED_44K -> "44.1kHz系"
-                    DsdBaseFamily.FIXED_48K -> "48kHz系"
-                    DsdBaseFamily.AUTO -> "系統自動"
+            val fam = when {
+                fiioNativeDsdTarget && FiioDapSupport.dsdRateForMode(settings.outputMode) != null -> tr("44.1kHz系 / FiiO", "44.1kHz family / FiiO")
+                else -> when (settings.dsdBaseFamily) {
+                    DsdBaseFamily.FIXED_44K -> tr("44.1kHz系", "44.1kHz family")
+                    DsdBaseFamily.FIXED_48K -> tr("48kHz系", "48kHz family")
+                    DsdBaseFamily.AUTO -> tr("系統自動", "Auto family")
                 }
             }
             "${settings.outputMode.label.substringBefore(" [")} ($fam)"
@@ -979,7 +989,7 @@ private fun HomeControlTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "出力",
+                        text = tr("出力", "Output"),
                         color = AurallisColors.TextSecondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -989,11 +999,11 @@ private fun HomeControlTab(
                         val isFiioDsdPlaying = uiState.isPlaying && uiState.outputInfo.contains("[FiiO-DSD]")
                         val routeLabel = when {
                             isFiioDsdPlaying -> "FiiO DSD"
-                            uiState.isPlaying && uiState.bitPerfectActive -> "USB 直接"
-                            uiState.isPlaying -> "標準出力"
-                            usbReady -> "USB 待機"
-                            fiioNativeDsdTarget -> "FiiO DSD 待機"
-                            else -> "停止中"
+                            uiState.isPlaying && uiState.bitPerfectActive -> tr("USB 直接", "USB Direct")
+                            uiState.isPlaying -> tr("標準出力", "Standard")
+                            usbReady -> tr("USB 待機", "USB Ready")
+                            fiioNativeDsdTarget -> tr("FiiO DSD 待機", "FiiO DSD Ready")
+                            else -> tr("停止中", "Stopped")
                         }
                         val routeColor = when {
                             isFiioDsdPlaying || (uiState.isPlaying && uiState.bitPerfectActive) -> AurallisColors.Emerald
@@ -1009,7 +1019,7 @@ private fun HomeControlTab(
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
-                            text = "詳細 ›",
+                            text = tr("詳細 ›", "Details ›"),
                             color = AurallisColors.TextMuted,
                             fontSize = 10.5.sp,
                             modifier = Modifier
@@ -1027,7 +1037,10 @@ private fun HomeControlTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = uiState.usbDacName ?: fiioCaps.deviceDisplayLabel(),
+                        text = uiState.usbDacName ?: when {
+                            fiioCaps.isFiioPlayer -> fiioCaps.deviceDisplayLabel()
+                            else -> tr("本体・標準オーディオ出力", "Device Standard Audio Output")
+                        },
                         color = AurallisColors.TextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1044,7 +1057,7 @@ private fun HomeControlTab(
                                 .clickable { AudioPlaybackEngine.requestUsbPermission(context) }
                                 .padding(horizontal = 9.dp, vertical = 3.dp)
                         ) {
-                            Text("USB 許可", color = AurallisColors.BgChassis, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            Text(tr("USB 許可", "Allow USB"), color = AurallisColors.BgChassis, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                         }
                     } else if (uiState.isPlaying && uiState.rtSpeed > 0.01) {
                         Text(
@@ -1083,7 +1096,7 @@ private fun HomeControlTab(
                     }
                 } else {
                     Text(
-                        text = "次回出力  $plannedOutput",
+                        text = tr("次回出力  $plannedOutput", "Next Output  $plannedOutput"),
                         color = AurallisColors.TextSecondary,
                         fontSize = 11.5.sp,
                         fontFamily = FontFamily.Monospace,
@@ -1111,7 +1124,10 @@ private fun HomeControlTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "UPnP 稼働中: ${uiState.upnpTrack?.title ?: UpnpAvRenderer.FRIENDLY_NAME}",
+                            text = tr(
+                                "UPnP 稼働中: ${uiState.upnpTrack?.title ?: UpnpAvRenderer.FRIENDLY_NAME}",
+                                "UPnP Active: ${uiState.upnpTrack?.title ?: UpnpAvRenderer.FRIENDLY_NAME}"
+                            ),
                             color = AurallisColors.IceBlue,
                             fontSize = 10.5.sp,
                             maxLines = 1,
@@ -1120,7 +1136,7 @@ private fun HomeControlTab(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "停止",
+                            text = tr("停止", "Stop"),
                             color = AurallisColors.Amber,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -1154,7 +1170,7 @@ private fun HomeControlTab(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "音量",
+                            text = tr("音量", "Volume"),
                             color = AurallisColors.TextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1163,7 +1179,10 @@ private fun HomeControlTab(
                             softWrap = false
                         )
                         Text(
-                            text = "上限 ${String.format("%.1f", settings.maxVolumeDb)} dB ›",
+                            text = tr(
+                                "上限 ${String.format("%.1f", settings.maxVolumeDb)} dB ›",
+                                "Max ${String.format("%.1f", settings.maxVolumeDb)} dB ›"
+                            ),
                             color = AurallisColors.TextMuted,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
@@ -1216,7 +1235,7 @@ private fun HomeControlTab(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (settings.muted) "解除" else "ミュート",
+                                text = if (settings.muted) tr("解除", "Unmute") else tr("ミュート", "Mute"),
                                 color = if (settings.muted) AurallisColors.DangerRed else AurallisColors.TextPrimary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -1283,7 +1302,10 @@ private fun HomeControlTab(
                             Column(modifier = if (enableScroll) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
                                 HomeSubPanelHeader(
                                     title = "Organic Engine",
-                                    infoDescription = "真空管・純A級アンプによる有機的な低次倍音の付加を再現する機能です。単純な倍音付加ではなく時間軸的な特性も再現しています。3つの既定トポロジー設定が選べます。シークバーで細かい微調整も可能です。\n\n「質感」をONにすると、出力トランスや出力インピーダンスに由来するわずかな帯域ニュアンスも併せて再現します。OFF（フラット）にすると周波数特性は完全にフラットなまま倍音・時間軸特性のみを付加します。",
+                                    infoDescription = tr(
+                                        "真空管・純A級アンプによる有機的な低次倍音の付加を再現する機能です。単純な倍音付加ではなく時間軸的な特性も再現しています。3つの既定トポロジー設定が選べます。シークバーで細かい微調整も可能です。\n\n「質感」をONにすると、出力トランスや出力インピーダンスに由来するわずかな帯域ニュアンスも併せて再現します。OFF（フラット）にすると周波数特性は完全にフラットなまま倍音・時間軸特性のみを付加します。",
+                                        "Reproduces the organic low-order harmonic richness of vacuum tube and pure Class-A amplifiers, modeling both harmonic and time-domain behavior. Choose from 3 preset topologies and fine-tune with the sliders.\n\nEnabling Texture also adds subtle tonal nuances inspired by output transformers and output impedance. Turning it OFF (Flat) keeps the frequency response completely flat while applying only harmonic and time-domain character."
+                                    ),
                                     onBack = { onChangeQualityView(HomeQualityView.MENU) }
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
@@ -1306,8 +1328,11 @@ private fun HomeControlTab(
                         HomeQualityView.CONVERSION -> {
                             Column(modifier = if (enableScroll) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
                                 HomeSubPanelHeader(
-                                    title = "変換設定",
-                                    infoDescription = "音源を高倍率の PCM へアップサンプリングしたり、1-bit DSD へリアルタイム変換して出力する設定です。使用する DAC や好みの音質に合わせて出力モード・フィルター・シェーパー／モジュレーターを選べます。",
+                                    title = tr("変換設定", "Conversion"),
+                                    infoDescription = tr(
+                                        "音源を高倍率の PCM へアップサンプリングしたり、1-bit DSD へリアルタイム変換して出力する設定です。使用する DAC や好みの音質に合わせて出力モード・フィルター・シェーパー／モジュレーターを選べます。",
+                                        "Configure real-time high-rate PCM upsampling or 1-bit DSD conversion. Select the output mode, resampling filter, and noise shaper or modulator to match your DAC and listening preference."
+                                    ),
                                     onBack = { onChangeQualityView(HomeQualityView.MENU) }
                                 )
                                 Spacer(modifier = Modifier.height(5.dp))
@@ -1320,27 +1345,34 @@ private fun HomeControlTab(
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     val formatModeLabel: (OutputMode) -> String = { mode ->
-                                        if (fiioNativeDsdTarget && FiioDapSupport.dsdRateForMode(mode) != null) {
-                                            val req = FiioDapSupport.dsdRateForMode(mode) ?: 64
-                                            if (req <= fiioCaps.maxDsdRate) {
-                                                "${mode.label.substringBefore(" [")} [FiiO Native]"
-                                            } else {
-                                                "${mode.label.substringBefore(" [")} [端末上限外]"
+                                        when {
+                                            fiioNativeDsdTarget && FiioDapSupport.dsdRateForMode(mode) != null -> {
+                                                val req = FiioDapSupport.dsdRateForMode(mode) ?: 64
+                                                if (req <= fiioCaps.maxDsdRate) {
+                                                    "${mode.label.substringBefore(" [")} [FiiO Native]"
+                                                } else {
+                                                    tr(
+                                                        "${mode.label.substringBefore(" [")} [端末上限外]",
+                                                        "${mode.label.substringBefore(" [")} [Above Device Limit]"
+                                                    )
+                                                }
                                             }
-                                        } else {
-                                            mode.label
+                                            else -> mode.label
                                         }
                                     }
                                     GoldDropdown(
-                                        label = "出力モード",
+                                        label = tr("出力モード", "Output Mode"),
                                         selectedText = formatModeLabel(settings.outputMode),
                                         options = OutputMode.entries.map { it to formatModeLabel(it) },
                                         onSelect = { mode -> AudioPlaybackEngine.updatePipelineSettings { it.copy(outputMode = mode) } },
                                         compact = true,
-                                        infoDescription = "PCM（標準的な多ビット出力）か、USB DAC / FiiO DAP 向けの DSD（DoP / Native DSD）出力を選びます。本体スピーカーや一般的な環境では PCM を推奨します。"
+                                        infoDescription = tr(
+                                            "PCM（標準的な多ビット出力）か、USB DAC・FiiO DAP 向けの DSD（DoP / Native DSD）出力を選びます。本体スピーカーや一般的な環境では PCM を推奨します。",
+                                            "Choose PCM (standard multi-bit output) or DSD (DoP / Native DSD) for USB DACs and FiiO DAPs. PCM is recommended for built-in speakers and general use."
+                                        )
                                     )
                                     if (settings.outputMode != OutputMode.PCM) {
-                                        if (fiioNativeDsdTarget && FiioDapSupport.dsdRateForMode(settings.outputMode) != null) {
+                                        if (fiioNativeDsdTarget && (FiioDapSupport.dsdRateForMode(settings.outputMode) != null)) {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -1351,7 +1383,10 @@ private fun HomeControlTab(
                                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                                             ) {
                                                 Text(
-                                                    text = "FiiO 内蔵 Native DSD: 44.1 kHz 系（88.2 / 176.4 / 352.8 kHz）で出力されます",
+                                                    text = tr(
+                                                        "FiiO 内蔵 Native DSD: 44.1 kHz 系（88.2 / 176.4 / 352.8 kHz）で出力されます",
+                                                        "FiiO Internal Native DSD: outputs in the 44.1 kHz family (88.2 / 176.4 / 352.8 kHz)"
+                                                    ),
                                                     color = AurallisColors.Emerald,
                                                     fontSize = 10.sp,
                                                     lineHeight = 13.sp
@@ -1359,12 +1394,15 @@ private fun HomeControlTab(
                                             }
                                         } else {
                                             GoldDropdown(
-                                                label = "DSD ベースレート系統",
+                                                label = tr("DSD ベースレート系統", "DSD Base Rate Family"),
                                                 selectedText = settings.dsdBaseFamily.label,
                                                 options = DsdBaseFamily.entries.map { it to it.label },
                                                 onSelect = { fam -> AudioPlaybackEngine.updatePipelineSettings { it.copy(dsdBaseFamily = fam) } },
                                                 compact = true,
-                                                infoDescription = "DSD 出力時の基準クロック系統（44.1 kHz 系 / 48 kHz 系）を選びます。多くの USB DAC は「44.1 kHz 系固定」が最も互換性が高く低ノイズで安定します。"
+                                                infoDescription = tr(
+                                                    "DSD 出力時の基準クロック系統（44.1 kHz 系 / 48 kHz 系）を選びます。多くの USB DAC は「44.1 kHz 系固定」が最も互換性が高く低ノイズで安定します。",
+                                                    "Select the base clock family (44.1 kHz or 48 kHz) for DSD output. Fixed 44.1 kHz family offers the widest USB DAC compatibility and cleanest noise floor."
+                                                )
                                             )
                                         }
                                         Box(
@@ -1377,7 +1415,10 @@ private fun HomeControlTab(
                                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                                         ) {
                                             Text(
-                                                text = "※ DSD 再生中は他アプリ併用時に音切れする場合があります（PCM 推奨）",
+                                                text = tr(
+                                                    "※ DSD 再生中は他アプリ併用時に音切れする場合があります（PCM 推奨）",
+                                                    "Note: DSD playback may briefly drop out when multitasking with other apps (PCM recommended)."
+                                                ),
                                                 color = AurallisColors.Amber,
                                                 fontSize = 10.sp,
                                                 lineHeight = 13.sp
@@ -1386,30 +1427,39 @@ private fun HomeControlTab(
                                     }
                                     if (settings.outputMode == OutputMode.PCM) {
                                         GoldDropdown(
-                                            label = "PCM ターゲットレート",
+                                            label = tr("PCM ターゲットレート", "PCM Target Rate"),
                                             selectedText = settings.targetRateMode.label,
                                             options = TargetRateMode.entries.map { it to it.label },
                                             onSelect = { rate -> AudioPlaybackEngine.updatePipelineSettings { it.copy(targetRateMode = rate) } },
                                             compact = true,
-                                            infoDescription = "PCM 出力時のアップサンプリング倍率を選びます。4x（176.4 / 192 kHz）以上にすると Organic Engine や高次シェーパーの性能を十分に活かせます。"
+                                            infoDescription = tr(
+                                                "PCM 出力時のアップサンプリング倍率を選びます。4x（176.4 / 192 kHz）以上にすると Organic Engine や高次シェーパーの性能を十分に活かせます。",
+                                                "Choose the PCM upsampling multiplier. Using 4x (176.4 / 192 kHz) or higher lets Organic Engine and high-order noise shapers perform at their best."
+                                            )
                                         )
                                     }
                                     GoldDropdown(
-                                        label = "アップサンプリングフィルター",
+                                        label = tr("アップサンプリングフィルター", "Upsampling Filter"),
                                         selectedText = settings.filterName,
                                         options = PresetCatalog.filters,
                                         onSelect = { name -> AudioPlaybackEngine.updatePipelineSettings { it.copy(filterName = name) } },
                                         compact = true,
-                                        infoDescription = "サンプリング周波数を引き上げる際に使うデジタルフィルターの特性を選びます。音の立ち上がり（トランジェント）や余韻・空間の広がり方に影響します。"
+                                        infoDescription = tr(
+                                            "サンプリング周波数を引き上げる際に使うデジタルフィルターの特性を選びます。音の立ち上がり（トランジェント）や余韻・空間の広がり方に影響します。",
+                                            "Select the digital resampling filter characteristic. Affects transient attack, decay naturalness, and soundstage openness."
+                                        )
                                     )
                                     if (settings.outputMode == OutputMode.PCM) {
                                         GoldDropdown(
-                                            label = "PCM ノイズシェーパー",
+                                            label = tr("PCM ノイズシェーパー", "PCM Noise Shaper"),
                                             selectedText = PresetCatalog.pcmShapers.firstOrNull { it.first == settings.pcmShaperName }?.second ?: settings.pcmShaperName,
                                             options = PresetCatalog.pcmShapers,
                                             onSelect = { name -> AudioPlaybackEngine.updatePipelineSettings { it.copy(pcmShaperName = name) } },
                                             compact = true,
-                                            infoDescription = "64-bit 演算結果を出力ビット深度へ丸める際、量子化ノイズを人間の聴こえにくい超高域へ逃がす処理です。高レート出力と組み合わせると可聴帯域の静粛性が高まります。"
+                                            infoDescription = tr(
+                                                "64-bit 演算結果を出力ビット深度へ丸める際、量子化ノイズを人間の聴こえにくい超高域へ逃がす処理です。高レート出力と組み合わせると可聴帯域の静粛性が高まります。",
+                                                "Pushes quantization noise into ultrasonic frequencies when rounding 64-bit processing to output bit depth. Paired with high sample rates, it lowers the audible noise floor."
+                                            )
                                         )
                                         val shaperMinMult = when (settings.pcmShaperName) {
                                             "shaper-15" -> 8
@@ -1417,21 +1467,28 @@ private fun HomeControlTab(
                                             else -> 1
                                         }
                                         if (shaperMinMult > 1 && settings.targetRateMode.mult < shaperMinMult) {
-                                            val effLabel = if (uiState.activeShaperOrder > 0) "（現在 ${uiState.activeShaperOrder}次に自動調整中）" else "（低レート時は自動安全調整）"
+                                            val effLabel = if (uiState.activeShaperOrder > 0) {
+                                                tr("（現在 ${uiState.activeShaperOrder}次に自動調整中）", " (auto-adjusted to order ${uiState.activeShaperOrder})")
+                                            } else {
+                                                tr("（低レート時は自動安全調整）", " (auto-adjusted safely at low rates)")
+                                            }
                                             Text(
-                                                text = "※ ${settings.pcmShaperName} は高レート推奨です$effLabel",
+                                                text = tr("※ ${settings.pcmShaperName} は高レート推奨です$effLabel", "Note: ${settings.pcmShaperName} recommends higher rates$effLabel"),
                                                 color = AurallisColors.TextMuted,
                                                 fontSize = 9.5.sp
                                             )
                                         }
                                     } else {
                                         GoldDropdown(
-                                            label = "DSD モジュレーター (SDM5/7)",
+                                            label = tr("DSD モジュレーター (SDM5/7)", "DSD Modulator (SDM5/7)"),
                                             selectedText = PresetCatalog.modulators.firstOrNull { it.first == settings.modulatorName }?.second ?: settings.modulatorName,
                                             options = PresetCatalog.modulators,
                                             onSelect = { name -> AudioPlaybackEngine.updatePipelineSettings { it.copy(modulatorName = name) } },
                                             compact = true,
-                                            infoDescription = "64-bit PCM 信号を 1-bit DSD 信号へ変換するデルタシグマ変調器（SDM）の方式を選びます。次数や設計により高域ノイズ耐性と音色の滑らかさが変わります。"
+                                            infoDescription = tr(
+                                                "64-bit PCM 信号を 1-bit DSD 信号へ変換するデルタシグマ変調器（SDM）の方式を選びます。次数や設計により高域ノイズ耐性と音色の滑らかさが変わります。",
+                                                "Select the delta-sigma modulator (SDM) converting 64-bit PCM to 1-bit DSD. Order and topology shape high-frequency noise rejection and tonal smoothness."
+                                            )
                                         )
                                     }
                                 }
@@ -1598,7 +1655,7 @@ private fun HomeSubPanelHeader(
         ) {
             BackArrowIcon(color = AurallisColors.GoldBright, modifier = Modifier.size(15.dp))
             Text(
-                text = "戻る",
+                text = tr("戻る", "Back"),
                 color = AurallisColors.TextPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
@@ -1629,7 +1686,7 @@ private fun HomeSoundQualityMenu(
 
     val organicStatus = when {
         !org.enabled -> "OFF"
-        lowRateBypass -> "${org.topology.shortBadge} • 待機"
+        lowRateBypass -> tr("${org.topology.shortBadge} • 待機", "${org.topology.shortBadge} • Standby")
         else -> "${org.topology.shortBadge} • ON"
     }
     val convStatus = if (settings.outputMode == OutputMode.PCM) {
@@ -1645,14 +1702,14 @@ private fun HomeSoundQualityMenu(
     }
     val dspParts = buildList {
         if (pre.crossfeedLevel > 0) add("${if (pre.crossfeedMode == 1) "ITD" else "BS2B"} ${pre.crossfeedLevel}")
-        if (pre.loudnessNormEnabled) add(if (pre.loudnessNormMode == LoudnessNormMode.TRACK) "Norm(曲)" else "Norm(動)")
+        if (pre.loudnessNormEnabled) add(if (pre.loudnessNormMode == LoudnessNormMode.TRACK) tr("Norm(曲)", "Norm(Trk)") else tr("Norm(動)", "Norm(Dyn)"))
         if (pre.loudnessEnabled) add("ISO226")
         if (pre.nosSincComp) add("NOS")
-        if (pre.invertPolarity) add("反転")
+        if (pre.invertPolarity) add(tr("反転", "Inv"))
         if (abs(pre.balanceDb) > 0.05) add("Bal")
     }
     val dspActive = dspParts.isNotEmpty()
-    val dspStatus = if (dspActive) dspParts.joinToString(" • ") else "バイパス"
+    val dspStatus = if (dspActive) dspParts.joinToString(" • ") else tr("バイパス", "Bypass")
 
     Column(
         modifier = if (scrollMode) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
@@ -1665,20 +1722,21 @@ private fun HomeSoundQualityMenu(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "音質設定",
+                text = tr("音質設定", "Sound Quality"),
                 color = AurallisColors.TextSecondary,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.5.sp
             )
+            val anyActive = orgEffectiveOn || pre.peqEnabled || dspActive
             val activeSummary = buildList {
                 if (orgEffectiveOn) add("Organic")
                 if (pre.peqEnabled) add("PEQ")
                 if (dspActive) add("DSP")
-            }.joinToString(" • ").ifEmpty { "標準" }
+            }.joinToString(" • ").ifEmpty { tr("標準", "Standard") }
             Text(
                 text = activeSummary,
-                color = if (activeSummary == "標準") AurallisColors.TextMuted else AurallisColors.Gold,
+                color = if (!anyActive) AurallisColors.TextMuted else AurallisColors.Gold,
                 fontSize = 10.5.sp,
                 fontFamily = FontFamily.Monospace
             )
@@ -1711,7 +1769,7 @@ private fun HomeSoundQualityMenu(
                 }
             )
             HomeQualityTile(
-                title = "変換設定",
+                title = tr("変換設定", "Conversion"),
                 subtitle = convStatus,
                 active = settings.outputMode != OutputMode.PCM || settings.targetRateMode != TargetRateMode.NATIVE,
                 accentColor = AurallisColors.Gold,
@@ -2142,13 +2200,16 @@ private fun HomeFullScreenDspContent(
         AurallisCard(title = "DSP") {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "クロスフィード",
+                                text = tr("クロスフィード", "Crossfeed"),
                                 color = AurallisColors.TextPrimary,
                                 fontSize = 13.sp
                             )
                             InfoPopupButton(
-                                title = "クロスフィード",
-                                description = "左右の音をわずかに反対側へ混ぜることで、ヘッドホン・イヤホン特有の頭内定位を和らげ、スピーカーに近い自然な音場を再現する機能です。BS2B 標準は定番の自然な方式、ITD 高度は時間差まで考慮した立体的な方式です。"
+                                title = tr("クロスフィード", "Crossfeed"),
+                                description = tr(
+                                    "左右の音をわずかに反対側へ混ぜることで、ヘッドホン・イヤホン特有の頭内定位を和らげ、スピーカーに近い自然な音場を再現する機能です。BS2B 標準は定番の自然な方式、ITD 高度は時間差まで考慮した立体的な方式です。",
+                                    "Subtly blends left and right channels to reduce headphone in-head localization and recreate a more natural speaker-like soundstage. BS2B Standard is the classic natural curve; ITD Advanced models interaural time delay for spatial depth."
+                                )
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
@@ -2156,7 +2217,7 @@ private fun HomeFullScreenDspContent(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(0 to "BS2B 標準", 1 to "ITD 高度").forEach { (mode, label) ->
+                            listOf(0 to tr("BS2B 標準", "BS2B Standard"), 1 to tr("ITD 高度", "ITD Advanced")).forEach { (mode, label) ->
                                 val sel = pre.crossfeedMode == mode
                                 Box(
                                     modifier = Modifier
@@ -2177,7 +2238,7 @@ private fun HomeFullScreenDspContent(
                                 }
                             }
                         }
-                        GoldSlider("クロスフィード強度 (0=OFF)", pre.crossfeedLevel.toDouble(), 0.0..10.0, "%.0f") {
+                        GoldSlider(tr("クロスフィード強度 (0=OFF)", "Crossfeed Level (0=OFF)"), pre.crossfeedLevel.toDouble(), 0.0..10.0, "%.0f") {
                             AudioPlaybackEngine.updatePreDsp(pre.copy(crossfeedLevel = it.roundToInt()))
                         }
 
@@ -2189,10 +2250,13 @@ private fun HomeFullScreenDspContent(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                                Text("ISO 226 ダイナミック・ラウドネス", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                                Text(tr("ISO 226 ダイナミック・ラウドネス", "ISO 226 Dynamic Loudness"), color = AurallisColors.TextPrimary, fontSize = 13.sp)
                                 InfoPopupButton(
-                                    title = "ISO 226 ダイナミック・ラウドネス",
-                                    description = "人間の聴覚特性（等ラウドネス曲線 ISO 226）に基づき、小音量で聴くときに痩せやすい低音と高音を音量に応じて自動で補正する機能です。小音量リスニングでもバランスの良い音を保てます。"
+                                    title = tr("ISO 226 ダイナミック・ラウドネス", "ISO 226 Dynamic Loudness"),
+                                    description = tr(
+                                        "人間の聴覚特性（等ラウドネス曲線 ISO 226）に基づき、小音量で聴くときに痩せやすい低音と高音を音量に応じて自動で補正する機能です。小音量リスニングでもバランスの良い音を保てます。",
+                                        "Based on ISO 226 equal-loudness contours, automatically compensates bass and treble roll-off at low playback levels to maintain balanced tone during quiet listening."
+                                    )
                                 )
                             }
                             Switch(
@@ -2201,13 +2265,13 @@ private fun HomeFullScreenDspContent(
                             )
                         }
                         if (pre.loudnessEnabled) {
-                            GoldSlider("Bass 最大ブースト (95Hz)", pre.loudnessBassDb, 0.0..10.0, "+%.1f dB") {
+                            GoldSlider(tr("Bass 最大ブースト (95Hz)", "Max Bass Boost (95 Hz)"), pre.loudnessBassDb, 0.0..10.0, "+%.1f dB") {
                                 AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessBassDb = (it * 2).roundToInt() / 2.0))
                             }
-                            GoldSlider("Treble 最大ブースト (9.5kHz)", pre.loudnessTrebleDb, 0.0..10.0, "+%.1f dB") {
+                            GoldSlider(tr("Treble 最大ブースト (9.5kHz)", "Max Treble Boost (9.5 kHz)"), pre.loudnessTrebleDb, 0.0..10.0, "+%.1f dB") {
                                 AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessTrebleDb = (it * 2).roundToInt() / 2.0))
                             }
-                            GoldSlider("基準音量 Vol-Ref", pre.loudnessVolRefDb, -40.0..0.0, "%.0f dB") {
+                            GoldSlider(tr("基準音量 Vol-Ref", "Reference Level (Vol-Ref)"), pre.loudnessVolRefDb, -40.0..0.0, "%.0f dB") {
                                 AudioPlaybackEngine.updatePreDsp(pre.copy(loudnessVolRefDb = it.roundToInt().toDouble()))
                             }
                         }
@@ -2220,10 +2284,13 @@ private fun HomeFullScreenDspContent(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                                Text("ラウドネス・ノーマライゼーション", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                                Text(tr("ラウドネス・ノーマライゼーション", "Loudness Normalization"), color = AurallisColors.TextPrimary, fontSize = 13.sp)
                                 InfoPopupButton(
-                                    title = "ラウドネス・ノーマライゼーション",
-                                    description = "アルバムや曲ごとの録音レベル差を目標ラウドネス（LUFS）に自動で揃える機能です。「曲ごと」は曲中の抑揚を保ったまま一定ゲインで揃え、「動的」はリアルタイムに追従します。"
+                                    title = tr("ラウドネス・ノーマライゼーション", "Loudness Normalization"),
+                                    description = tr(
+                                        "アルバムや曲ごとの録音レベル差を目標ラウドネス（LUFS）に自動で揃える機能です。「曲ごと」は曲中の抑揚を保ったまま一定ゲインで揃え、「動的」はリアルタイムに追従します。",
+                                        "Automatically matches track loudness differences to a target LUFS level. Track mode applies a constant gain to preserve dynamics; Dynamic mode adapts in real time."
+                                    )
                                 )
                             }
                             Switch(
@@ -2265,11 +2332,11 @@ private fun HomeFullScreenDspContent(
                                 }
                             }
                             Spacer(modifier = Modifier.height(10.dp))
-                            val modeTag = if (pre.loudnessNormMode == LoudnessNormMode.TRACK && !uiState.upnpEnabled) "曲ごと" else "動的"
+                            val modeTag = if (pre.loudnessNormMode == LoudnessNormMode.TRACK && !uiState.upnpEnabled) tr("曲ごと", "Track") else tr("動的", "Dynamic")
                             val normStatusText = if (uiState.isPlaying) {
                                 String.format("%s %+.1f dB", modeTag, uiState.loudnessNormGainDb)
                             } else {
-                                "待機中"
+                                tr("待機中", "Standby")
                             }
                             HorizontalLufsSeekbar(
                                 valueLufs = pre.loudnessNormTargetLufs,
@@ -2289,10 +2356,13 @@ private fun HomeFullScreenDspContent(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                                Text("NOS DAC 逆 Sinc 高域補償", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                                Text(tr("NOS DAC 逆 Sinc 高域補償", "NOS DAC Inverse-Sinc HF Comp"), color = AurallisColors.TextPrimary, fontSize = 13.sp)
                                 InfoPopupButton(
-                                    title = "NOS DAC 逆 Sinc 高域補償",
-                                    description = "ノンオーバーサンプリング（NOS）方式の DAC で物理的に生じる高域の減衰（Sinc ロールオフ）を、逆特性のフィルターで補正して本来の高域特性に近づける機能です。"
+                                    title = tr("NOS DAC 逆 Sinc 高域補償", "NOS DAC Inverse-Sinc HF Comp"),
+                                    description = tr(
+                                        "ノンオーバーサンプリング（NOS）方式の DAC で物理的に生じる高域の減衰（Sinc ロールオフ）を、逆特性のフィルターで補正して本来の高域特性に近づける機能です。",
+                                        "Compensates the natural high-frequency Sinc roll-off of Non-Oversampling (NOS) DACs using an inverse filter to restore flat treble extension."
+                                    )
                                 )
                             }
                             Switch(
@@ -2306,10 +2376,13 @@ private fun HomeFullScreenDspContent(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                                Text("極性反転（180°）", color = AurallisColors.TextPrimary, fontSize = 13.sp)
+                                Text(tr("極性反転（180°）", "Invert Polarity (180°)"), color = AurallisColors.TextPrimary, fontSize = 13.sp)
                                 InfoPopupButton(
-                                    title = "極性反転（180°）",
-                                    description = "音声波形のプラスとマイナス（絶対位相）を 180° 反転します。録音や接続するオーディオ機器の位相特性に合わせたい場合に使用します。"
+                                    title = tr("極性反転（180°）", "Invert Polarity (180°)"),
+                                    description = tr(
+                                        "音声波形のプラスとマイナス（絶対位相）を 180° 反転します。録音や接続するオーディオ機器の位相特性に合わせたい場合に使用します。",
+                                        "Inverts absolute audio waveform polarity by 180° to match recording polarity or downstream audio equipment phase."
+                                    )
                                 )
                             }
                             Switch(
@@ -2317,7 +2390,7 @@ private fun HomeFullScreenDspContent(
                                 onCheckedChange = { AudioPlaybackEngine.updatePreDsp(pre.copy(invertPolarity = it)) }
                             )
                         }
-                        GoldSlider("L/R バランス", pre.balanceDb, -6.0..6.0, "%+.1f dB") {
+                        GoldSlider(tr("L/R バランス", "L/R Balance"), pre.balanceDb, -6.0..6.0, "%+.1f dB") {
                             AudioPlaybackEngine.updatePreDsp(pre.copy(balanceDb = (it * 2).roundToInt() / 2.0))
                         }
         }

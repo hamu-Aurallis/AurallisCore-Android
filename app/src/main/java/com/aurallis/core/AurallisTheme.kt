@@ -1007,7 +1007,7 @@ fun InfoPopupButton(
             confirmButton = {
                 TextButton(onClick = { open = false }) {
                     Text(
-                        text = "閉じる",
+                        text = tr("閉じる", "Close"),
                         color = AurallisColors.GoldBright,
                         fontWeight = FontWeight.Bold
                     )

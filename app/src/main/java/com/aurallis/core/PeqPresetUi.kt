@@ -107,7 +107,7 @@ internal fun PeqPresetControls(pre: PreDspSettings, onUpdate: (PreDspSettings) -
         )
         Spacer(Modifier.weight(1f))
         PeqButton(
-            label = "フラット",
+            label = tr("フラット", "Flat"),
             subtle = true,
             modifier = Modifier.heightIn(min = 30.dp)
         ) {
@@ -120,7 +120,7 @@ internal fun PeqPresetControls(pre: PreDspSettings, onUpdate: (PreDspSettings) -
         }
         Spacer(Modifier.width(5.dp))
         PeqButton(
-            label = "値をリセット",
+            label = tr("値をリセット", "Reset All"),
             subtle = true,
             modifier = Modifier.heightIn(min = 30.dp)
         ) {
@@ -137,9 +137,9 @@ internal fun PeqPresetControls(pre: PreDspSettings, onUpdate: (PreDspSettings) -
         verticalAlignment = Alignment.CenterVertically
     ) {
         val quickLabel = if (activeQuick != null) {
-            "かんたんEQ・${activeQuick.name} ▾"
+            tr("かんたんEQ・${activeQuick.name} ▾", "Quick EQ • ${activeQuick.name} ▾")
         } else {
-            "かんたんEQ (${quickPresets.size}種) ▾"
+            tr("かんたんEQ (${quickPresets.size}種) ▾", "Quick EQ (${quickPresets.size}) ▾")
         }
         PeqButton(
             label = quickLabel,
@@ -149,7 +149,7 @@ internal fun PeqPresetControls(pre: PreDspSettings, onUpdate: (PreDspSettings) -
             showQuickEq = true
         }
         PeqButton(
-            label = "マイプリセット $count/${slots.size}",
+            label = tr("マイプリセット $count/${slots.size}", "My Presets $count/${slots.size}"),
             modifier = Modifier.weight(1f).heightIn(min = 38.dp),
             highlighted = pre.peqEnabled && slots.any { it?.curve == current }
         ) {
@@ -292,9 +292,9 @@ internal fun QuickEqDialog(
         textContentColor = AurallisColors.TextSecondary,
         title = {
             Column {
-                Text("かんたんEQ", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = AurallisColors.GoldBright)
+                Text(tr("かんたんEQ", "Quick EQ"), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = AurallisColors.GoldBright)
                 Text(
-                    "Aurallis Core チューニング済み（自動プリアンプ保護）",
+                    tr("Aurallis Core チューニング済み（自動プリアンプ保護）", "Aurallis Core tuned (auto preamp protection)"),
                     fontSize = 11.sp,
                     color = AurallisColors.TextMuted
                 )
@@ -328,7 +328,7 @@ internal fun QuickEqDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "フラット (OFF)",
+                            text = tr("フラット (OFF)", "Flat (OFF)"),
                             color = if (offSelected) AurallisColors.TextPrimary else AurallisColors.TextSecondary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
@@ -336,7 +336,7 @@ internal fun QuickEqDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "EQ をオフにして全バンドをフラット（0 dB）に戻します",
+                            text = tr("EQ をオフにして全バンドをフラット（0 dB）に戻します", "Turns EQ off and resets all bands to flat (0 dB)"),
                             color = AurallisColors.TextMuted,
                             fontSize = 10.5.sp,
                             lineHeight = 14.sp,
@@ -348,7 +348,7 @@ internal fun QuickEqDialog(
                 }
 
                 quickPresets.forEach { preset ->
-                    val selected = peqEnabled && activePreset?.name == preset.name
+                    val selected = peqEnabled && activePreset?.nameJa == preset.nameJa
                     val shape = RoundedCornerShape(9.dp)
                     Row(
                         modifier = Modifier
@@ -390,7 +390,7 @@ internal fun QuickEqDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("閉じる", color = AurallisColors.GoldBright)
+                Text(tr("閉じる", "Close"), color = AurallisColors.GoldBright)
             }
         }
     )
@@ -416,7 +416,7 @@ internal fun PresetDialog(
             containerColor = AurallisColors.BgDialog,
             titleContentColor = AurallisColors.GoldBright,
             textContentColor = AurallisColors.TextSecondary,
-            title = { Text("マイプリセット", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+            title = { Text(tr("マイプリセット", "My Presets"), fontSize = 17.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     Modifier
@@ -424,7 +424,7 @@ internal fun PresetDialog(
                         .verticalScroll(scroll)
                 ) {
                     Text(
-                        "名前をタップすると、保存した12バンドとプリアンプを呼び出してEQをオンにします。",
+                        tr("名前をタップすると、保存した12バンドとプリアンプを呼び出してEQをオンにします。", "Tap a preset name to recall its saved 12 bands and preamp and enable EQ."),
                         fontSize = 11.5.sp,
                         color = AurallisColors.TextSecondary
                     )
@@ -443,7 +443,7 @@ internal fun PresetDialog(
                             )
                             if (preset == null) {
                                 Text(
-                                    "未保存",
+                                    tr("未保存", "Empty"),
                                     Modifier.weight(1f).padding(start = 10.dp),
                                     fontSize = 13.sp,
                                     color = AurallisColors.TextMuted
@@ -451,12 +451,12 @@ internal fun PresetDialog(
                                 TextButton(onClick = {
                                     index = i
                                     action = PresetAction.Save
-                                }) { Text("保存", color = AurallisColors.GoldBright) }
+                                }) { Text(tr("保存", "Save"), color = AurallisColors.GoldBright) }
                             } else {
                                 Text(
                                     preset.name,
                                     Modifier.weight(1f)
-                                        .clickable(role = Role.Button, onClickLabel = "呼び出す") { onRecall(preset.curve) }
+                                        .clickable(role = Role.Button, onClickLabel = tr("呼び出す", "Recall")) { onRecall(preset.curve) }
                                         .padding(horizontal = 10.dp, vertical = 14.dp),
                                     color = if (preset.curve == current) AurallisColors.GoldBright else AurallisColors.TextPrimary,
                                     maxLines = 2,
@@ -467,17 +467,17 @@ internal fun PresetDialog(
                                 TextButton(onClick = {
                                     index = i
                                     action = PresetAction.Rename
-                                }) { Text("編集", fontSize = 12.sp, color = AurallisColors.TextSecondary) }
+                                }) { Text(tr("編集", "Edit"), fontSize = 12.sp, color = AurallisColors.TextSecondary) }
                                 TextButton(onClick = {
                                     index = i
                                     action = PresetAction.Overwrite
-                                }) { Text("上書き", fontSize = 12.sp, color = AurallisColors.Gold) }
+                                }) { Text(tr("上書き", "Overwrite"), fontSize = 12.sp, color = AurallisColors.Gold) }
                             }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる", color = AurallisColors.GoldBright) } }
+            confirmButton = { TextButton(onClick = onDismiss) { Text(tr("閉じる", "Close"), color = AurallisColors.GoldBright) } }
         )
         return
     }
@@ -486,17 +486,17 @@ internal fun PresetDialog(
     var name by rememberSaveable(index) { mutableStateOf(saved?.name ?: "") }
     val naming = edit == PresetAction.Save || edit == PresetAction.Rename
     val verb = when (edit) {
-        PresetAction.Save -> "保存"
-        PresetAction.Rename -> "名前を変更"
-        PresetAction.Overwrite -> "上書き"
-        PresetAction.Delete -> "削除"
+        PresetAction.Save -> tr("保存", "Save")
+        PresetAction.Rename -> tr("名前を変更", "Rename")
+        PresetAction.Overwrite -> tr("上書き", "Overwrite")
+        PresetAction.Delete -> tr("削除", "Delete")
     }
     AlertDialog(
         onDismissRequest = { action = null },
         containerColor = AurallisColors.BgDialog,
         titleContentColor = AurallisColors.GoldBright,
         textContentColor = AurallisColors.TextSecondary,
-        title = { Text("プリセット ${index + 1}  •  $verb", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        title = { Text(tr("プリセット ${index + 1}  •  $verb", "Preset ${index + 1}  •  $verb"), fontSize = 17.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (naming) {
@@ -504,18 +504,18 @@ internal fun PresetDialog(
                         value = name,
                         onValueChange = { if (it.length <= 32) name = it },
                         singleLine = true,
-                        label = { Text("プリセット名") },
+                        label = { Text(tr("プリセット名", "Preset name")) },
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (edit == PresetAction.Rename) {
                         TextButton(onClick = { action = PresetAction.Delete }) {
-                            Text("このプリセットを削除", color = AurallisColors.DangerRed)
+                            Text(tr("このプリセットを削除", "Delete this preset"), color = AurallisColors.DangerRed)
                         }
                     }
                 } else {
                     Text(
-                        if (edit == PresetAction.Delete) "「${saved?.name}」を削除しますか？"
-                        else "「${saved?.name}」を現在のEQ設定で上書きしますか？"
+                        if (edit == PresetAction.Delete) tr("「${saved?.name}」を削除しますか？", "Delete \"${saved?.name}\"?")
+                        else tr("「${saved?.name}」を現在のEQ設定で上書きしますか？", "Overwrite \"${saved?.name}\" with the current EQ settings?")
                     )
                 }
             }
@@ -535,6 +535,6 @@ internal fun PresetDialog(
                 }
             ) { Text(verb, color = AurallisColors.GoldBright) }
         },
-        dismissButton = { TextButton(onClick = { action = null }) { Text("キャンセル", color = AurallisColors.TextSecondary) } }
+        dismissButton = { TextButton(onClick = { action = null }) { Text(tr("キャンセル", "Cancel"), color = AurallisColors.TextSecondary) } }
     )
 }

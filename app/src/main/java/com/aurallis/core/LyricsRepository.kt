@@ -37,7 +37,7 @@ data class TrackLyrics(
  */
 object LyricsRepository {
     private const val CACHE_DIR_NAME = "lyrics_cache_v2"
-    private const val USER_AGENT = "AurallisCoreAndroid/1.3.1 (https://github.com/hamu-Aurallis/AurallisCore-Android)"
+    private const val USER_AGENT = "AurallisCoreAndroid/1.3.2 (https://github.com/hamu-Aurallis/AurallisCore-Android)"
     private val memCache = ConcurrentHashMap<String, TrackLyrics>()
     private val lrcTimestampRegex = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
     private val lrcOffsetRegex = Regex("""\[offset:\s*([+-]?\d+)\s*]""", RegexOption.IGNORE_CASE)

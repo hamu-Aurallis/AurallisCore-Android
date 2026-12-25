@@ -17,6 +17,9 @@ class DecodeRingBuffer(val capacityFrames: Int) {
     private var readPos = 0 // stereo frame index [0, capacityFrames)
     private var writePos = 0
     private var count = 0
+    private var totalWrittenFrames = 0L
+    private var totalReadFrames = 0L
+    private val boundaries = ArrayDeque<Pair<Long, Any>>()
     private var eof = false
     private var closed = false
     private var error: Throwable? = null
@@ -26,6 +29,31 @@ class DecodeRingBuffer(val capacityFrames: Int) {
     fun fillMs(sampleRate: Int): Int {
         if (sampleRate <= 0) return 0
         return ((availableFrames().toLong() * 1000L) / sampleRate.toLong()).toInt()
+    }
+
+    /**
+     * Records a sample-exact gapless track boundary at the current write position.
+     * [readBlocking] will never return samples spanning past this boundary in a single read,
+     * and [pollBoundaryIfReached] pops [payload] at exact sample 0 of the next track.
+     */
+    fun markBoundary(payload: Any) {
+        lock.withLock {
+            boundaries.addLast(totalWrittenFrames to payload)
+            notEmpty.signalAll()
+        }
+    }
+
+    /**
+     * Pops and returns the next gapless boundary payload once the consumer has read all frames
+     * preceding it, or null if not yet reached.
+     */
+    fun pollBoundaryIfReached(): Any? = lock.withLock {
+        val first = boundaries.firstOrNull() ?: return null
+        if (totalReadFrames >= first.first) {
+            boundaries.removeFirst().second
+        } else {
+            null
+        }
     }
 
     /**
@@ -55,6 +83,7 @@ class DecodeRingBuffer(val capacityFrames: Int) {
                 }
                 writePos = (writePos + take) % capacityFrames
                 count += take
+                totalWrittenFrames += take.toLong()
                 srcFrameOff += take
                 remaining -= take
                 notEmpty.signal()
@@ -65,12 +94,16 @@ class DecodeRingBuffer(val capacityFrames: Int) {
 
     /**
      * Consumer pops up to [maxFrames] interleaved stereo floats into [dst].
-     * Returns >0 frames read, 0 on clean EOF or abort/close, or throws producer error if one occurred.
+     * Never crosses a queued gapless track boundary in a single call.
+     * Returns >0 frames read, 0 on reached boundary / clean EOF / abort / close,
+     * or throws producer error if one occurred.
      */
     fun readBlocking(dst: FloatArray, maxFrames: Int, shouldAbort: () -> Boolean = { false }): Int {
         if (maxFrames <= 0) return 0
         lock.withLock {
             while (count == 0) {
+                val nextBoundary = boundaries.firstOrNull()?.first
+                if (nextBoundary != null && totalReadFrames >= nextBoundary) return 0
                 error?.let { throw it }
                 if (eof || closed || shouldAbort()) return 0
                 try {
@@ -79,7 +112,15 @@ class DecodeRingBuffer(val capacityFrames: Int) {
                     return 0
                 }
             }
-            val take = min(count, maxFrames)
+            val nextBoundary = boundaries.firstOrNull()?.first
+            val maxBeforeBoundary = if (nextBoundary != null) {
+                val dist = nextBoundary - totalReadFrames
+                if (dist <= 0L) return 0
+                min(maxFrames.toLong(), dist).toInt()
+            } else {
+                maxFrames
+            }
+            val take = min(count, maxBeforeBoundary)
             val first = min(take, capacityFrames - readPos)
             System.arraycopy(buf, readPos * 2, dst, 0, first * 2)
             if (take > first) {
@@ -87,6 +128,7 @@ class DecodeRingBuffer(val capacityFrames: Int) {
             }
             readPos = (readPos + take) % capacityFrames
             count -= take
+            totalReadFrames += take.toLong()
             notFull.signal()
             return take
         }
@@ -107,19 +149,24 @@ class DecodeRingBuffer(val capacityFrames: Int) {
             }
             readPos = (readPos + take) % capacityFrames
             count -= take
+            totalReadFrames += take.toLong()
             notFull.signal()
             return take
         }
     }
 
     /**
-     * Clears buffered samples & EOF state (e.g. on seek) and wakes both producer & consumer.
+     * Clears buffered samples, pending gapless boundaries & EOF state (e.g. on seek)
+     * and wakes both producer & consumer.
      */
     fun clearForSeek() {
         lock.withLock {
             readPos = 0
             writePos = 0
             count = 0
+            totalWrittenFrames = 0L
+            totalReadFrames = 0L
+            boundaries.clear()
             eof = false
             notFull.signalAll()
             notEmpty.signalAll()

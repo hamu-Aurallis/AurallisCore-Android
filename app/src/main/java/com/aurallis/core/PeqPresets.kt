@@ -48,18 +48,31 @@ data class PeqCurve(val preampDb: Double, val bands: List<PeqBandState>) {
 internal data class PeqPreset(val name: String, val curve: PeqCurve)
 
 internal data class QuickEqPreset(
-    val name: String,
-    val description: String,
+    val nameJa: String,
+    val nameEn: String,
+    val descriptionJa: String,
+    val descriptionEn: String,
     val curve: PeqCurve
-)
+) {
+    val name: String get() = tr(nameJa, nameEn)
+    val description: String get() = tr(descriptionJa, descriptionEn)
+}
 
-private fun quickPreset(name: String, description: String, vararg gains: Double): QuickEqPreset {
+private fun quickPreset(
+    nameJa: String,
+    nameEn: String,
+    descriptionJa: String,
+    descriptionEn: String,
+    vararg gains: Double
+): QuickEqPreset {
     val bands = PreDspSettings.defaultPeqBands().mapIndexed { index, band ->
         band.copy(gainDb = gains.getOrElse(index) { 0.0 })
     }
     return QuickEqPreset(
-        name = name,
-        description = description,
+        nameJa = nameJa,
+        nameEn = nameEn,
+        descriptionJa = descriptionJa,
+        descriptionEn = descriptionEn,
         curve = PeqCurve(PeqMath.computeAutoPreampDb(bands), bands)
     )
 }
@@ -73,63 +86,87 @@ private fun quickPreset(name: String, description: String, vararg gains: Double)
  */
 internal val quickPresets: List<QuickEqPreset> = listOf(
     quickPreset(
-        name = "Harman ライク",
-        description = "自然で高解像な現代リファレンス特性",
+        nameJa = "Harman ライク",
+        nameEn = "Harman-Like",
+        descriptionJa = "自然で高解像な現代リファレンス特性",
+        descriptionEn = "Natural, high-resolution modern reference target",
         /* 32..12k */ 2.0,  1.0,  0.0, -0.5,  0.0,  0.0,  0.5,  0.5,  0.0,  0.5
     ),
     quickPreset(
-        name = "POPS",
-        description = "艶やかなボーカルと軽快なリズムのバランス",
+        nameJa = "POPS",
+        nameEn = "Pop",
+        descriptionJa = "艶やかなボーカルと軽快なリズムのバランス",
+        descriptionEn = "Lush vocals balanced with lively rhythm",
         /* 32..12k */ 1.0,  1.0,  0.0, -0.5, -0.5,  0.5,  1.0,  0.5,  0.5,  1.0
     ),
     quickPreset(
-        name = "ロック",
-        description = "タイトなアタックとギターのキレ・押し出し感",
+        nameJa = "ロック",
+        nameEn = "Rock",
+        descriptionJa = "タイトなアタックとギターのキレ・押し出し感",
+        descriptionEn = "Tight punch, crisp guitars, and forward presence",
         /* 32..12k */ 0.5,  1.5,  0.5, -0.5, -1.0,  0.0,  1.0,  1.0,  0.5,  0.5
     ),
     quickPreset(
-        name = "ボーカル",
-        description = "声の透明感と定位を引き出す中域フォーカス",
+        nameJa = "ボーカル",
+        nameEn = "Vocal",
+        descriptionJa = "声の透明感と定位を引き出す中域フォーカス",
+        descriptionEn = "Midrange focus for vocal clarity and imaging",
         /* 32..12k */ 0.0, -0.5, -0.5, -0.5,  0.5,  1.0,  1.5,  0.5, -0.5,  0.5
     ),
     quickPreset(
-        name = "ジャズ",
-        description = "ウッドベースの質感とシンバルの生々しい余韻",
+        nameJa = "ジャズ",
+        nameEn = "Jazz",
+        descriptionJa = "ウッドベースの質感とシンバルの生々しい余韻",
+        descriptionEn = "Rich upright bass texture and lifelike cymbal shimmer",
         /* 32..12k */ 0.5,  1.0,  1.0,  0.0,  0.5,  0.5,  0.0, -0.5,  0.5,  1.0
     ),
     quickPreset(
-        name = "クラシック",
-        description = "ホールの奥行きと広大なレンジ・弦の艶",
+        nameJa = "クラシック",
+        nameEn = "Classical",
+        descriptionJa = "ホールの奥行きと広大なレンジ・弦の艶",
+        descriptionEn = "Hall depth, wide dynamic range, and silky strings",
         /* 32..12k */ 1.5,  0.5,  0.0,  0.0,  0.0,  0.0,  0.5,  0.0,  0.5,  1.5
     ),
     quickPreset(
-        name = "アコースティック",
-        description = "生楽器の繊細な響きとクリアな分離感",
+        nameJa = "アコースティック",
+        nameEn = "Acoustic",
+        descriptionJa = "生楽器の繊細な響きとクリアな分離感",
+        descriptionEn = "Delicate acoustic timbre with clean separation",
         /* 32..12k */ 0.0,  0.5,  0.0, -0.5,  0.5,  0.5,  0.5,  1.0,  0.5,  1.0
     ),
     quickPreset(
-        name = "EDM / エレクトロ",
-        description = "キレのあるサブベースと鮮烈なシンセ空間",
+        nameJa = "EDM / エレクトロ",
+        nameEn = "EDM / Electronic",
+        descriptionJa = "キレのあるサブベースと鮮烈なシンセ空間",
+        descriptionEn = "Tight sub-bass and vivid electronic soundstage",
         /* 32..12k */ 2.5,  1.5,  0.0, -1.0, -0.5,  0.0,  0.5,  0.5,  1.0,  1.5
     ),
     quickPreset(
-        name = "ディープベース",
-        description = "解像度を損なわない上品な低域補強",
+        nameJa = "ディープベース",
+        nameEn = "Deep Bass",
+        descriptionJa = "解像度を損なわない上品な低域補強",
+        descriptionEn = "Refined low-end extension without losing clarity",
         /* 32..12k */ 3.0,  1.5,  0.5, -0.5,  0.0,  0.0,  0.0,  0.0,  0.0,  0.5
     ),
     quickPreset(
-        name = "ハイレゾ・エアリー",
-        description = "透明感・見通し・空間の広がりを重視",
+        nameJa = "ハイレゾ・エアリー",
+        nameEn = "Hi-Res Airy",
+        descriptionJa = "透明感・見通し・空間の広がりを重視",
+        descriptionEn = "Open soundstage, transparency, and airy extension",
         /* 32..12k */ 0.0,  0.0, -0.5, -0.5,  0.0,  0.0,  0.5,  0.5,  1.0,  2.0
     ),
     quickPreset(
-        name = "リラックス",
-        description = "刺さりを抑えた暖色系・長時間リスニング向け",
+        nameJa = "リラックス",
+        nameEn = "Relaxed",
+        descriptionJa = "刺さりを抑えた暖色系・長時間リスニング向け",
+        descriptionEn = "Warm, fatigue-free tuning for long sessions",
         /* 32..12k */ 1.0,  0.5,  0.5,  0.0,  0.0,  0.0, -0.5, -1.5, -1.5, -1.0
     ),
     quickPreset(
-        name = "小音量リスニング",
-        description = "深夜・小音量でも厚みと鮮明さを維持",
+        nameJa = "小音量リスニング",
+        nameEn = "Low-Volume Listening",
+        descriptionJa = "深夜・小音量でも厚みと鮮明さを維持",
+        descriptionEn = "Preserves body and clarity at late-night levels",
         /* 32..12k */ 2.0,  1.5,  0.5,  0.0, -0.5,  0.0,  0.0,  0.5,  1.0,  1.5
     )
 )

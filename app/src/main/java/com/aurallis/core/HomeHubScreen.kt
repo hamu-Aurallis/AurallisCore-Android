@@ -66,9 +66,9 @@ fun HomeHubScreen(
     fun addTracksToQueueWithToast(items: List<TrackItem>, label: String) {
         val added = AudioPlaybackEngine.addTracksToQueue(items)
         val msg = when {
-            added <= 0 -> "すでに再生リストに含まれています"
-            items.size == 1 -> "「$label」を再生リストに追加しました"
-            else -> "${added} 曲を再生リストに追加しました"
+            added <= 0 -> tr("すでに再生リストに含まれています", "Already in the playback queue")
+            items.size == 1 -> tr("「$label」を再生リストに追加しました", "Added \"$label\" to queue")
+            else -> tr("${added} 曲を再生リストに追加しました", "Added $added tracks to queue")
         }
         android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
     }
@@ -149,7 +149,7 @@ fun HomeHubScreen(
                     QuickResumeEntry(
                         id = "pl:${favPl.id}",
                         title = favPl.name,
-                        subtitle = "${q.size} 曲",
+                        subtitle = tr("${q.size} 曲", "${q.size} tracks"),
                         coverTrack = tracks.getOrNull(q.first()),
                         trackIndices = q,
                         isActive = false,
@@ -322,7 +322,7 @@ fun HomeHubScreen(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
-                    text = "ホーム",
+                    text = tr("ホーム", "Home"),
                     color = AurallisColors.TextPrimary,
                     fontSize = 16.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -352,7 +352,10 @@ fun HomeHubScreen(
             ) {
                 AurallisCard(title = "Aurallis Core") {
                     Text(
-                        text = "音楽ファイルがまだ読み込まれていません。\nフォルダまたは NAS を登録すると、再生履歴やおすすめがここに表示されます。",
+                        text = tr(
+                            "音楽ファイルがまだ読み込まれていません。\nフォルダまたは NAS を登録すると、再生履歴やおすすめがここに表示されます。",
+                            "No music files loaded yet.\nAdd a local folder or NAS share to see your listening history and picks here."
+                        ),
                         color = AurallisColors.TextSecondary,
                         fontSize = 13.sp,
                         lineHeight = 20.sp
@@ -366,7 +369,7 @@ fun HomeHubScreen(
                             contentColor = AurallisColors.BgChassis
                         )
                     ) {
-                        Text("音楽フォルダを選択（microSD / 内蔵）", fontWeight = FontWeight.Bold)
+                        Text(tr("音楽フォルダを選択（microSD / 内蔵）", "Select Music Folder (SD / Internal)"), fontWeight = FontWeight.Bold)
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
@@ -376,7 +379,7 @@ fun HomeHubScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             ServerIcon(color = AurallisColors.IceBlue, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("NAS / SMB 共有フォルダに接続", color = AurallisColors.IceBlue, fontWeight = FontWeight.SemiBold)
+                            Text(tr("NAS / SMB 共有フォルダに接続", "Connect NAS / SMB Share"), color = AurallisColors.IceBlue, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
@@ -384,7 +387,7 @@ fun HomeHubScreen(
                         onClick = onScanLibrary,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("端末ライブラリを自動スキャン", color = AurallisColors.TextPrimary)
+                        Text(tr("端末ライブラリを自動スキャン", "Scan Device Media Library"), color = AurallisColors.TextPrimary)
                     }
                 }
             }
@@ -403,7 +406,7 @@ fun HomeHubScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         HomeHubSectionHeader(
-                            title = if (hasAnyHistory) "クイック再開" else "すぐ聴く"
+                            title = if (hasAnyHistory) tr("クイック再開", "Quick Resume") else tr("すぐ聴く", "Jump Back In")
                         )
                         quickResumeItems.chunked(2).forEach { rowItems ->
                             Row(
@@ -446,10 +449,10 @@ fun HomeHubScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(modifier = Modifier.padding(horizontal = 12.dp)) {
                             HomeHubSectionHeader(
-                                title = if (hasAnyHistory) "最近よく聴く曲" else "ピックアップ",
+                                title = if (hasAnyHistory) tr("最近よく聴く曲", "Heavy Rotation") else tr("ピックアップ", "Picked Tracks"),
                                 trailing = {
                                     HomeActionPill(
-                                        label = "すべて再生",
+                                        label = tr("すべて再生", "Play All"),
                                         onClick = {
                                             freqQueue.firstOrNull()?.let {
                                                 AudioPlaybackEngine.playIndex(it, queueIndices = freqQueue)
@@ -500,10 +503,10 @@ fun HomeHubScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(modifier = Modifier.padding(horizontal = 12.dp)) {
                             HomeHubSectionHeader(
-                                title = "あなたへのおすすめ",
+                                title = tr("あなたへのおすすめ", "Recommended for You"),
                                 trailing = {
                                     HomeActionPill(
-                                        label = "ミックスを再生",
+                                        label = tr("ミックスを再生", "Play Mix"),
                                         highlight = true,
                                         onClick = {
                                             recQueue.firstOrNull()?.let {
@@ -575,7 +578,7 @@ fun HomeHubScreen(
                                                     DropdownMenuItem(
                                                         text = {
                                                             Text(
-                                                                "再生リストに追加",
+                                                                tr("再生リストに追加", "Add to Queue"),
                                                                 color = AurallisColors.TextPrimary,
                                                                 fontSize = 13.sp
                                                             )
@@ -588,7 +591,7 @@ fun HomeHubScreen(
                                                     DropdownMenuItem(
                                                         text = {
                                                             Text(
-                                                                "アルバムを開く",
+                                                                tr("アルバムを開く", "Open Album"),
                                                                 color = AurallisColors.TextPrimary,
                                                                 fontSize = 13.sp
                                                             )
@@ -641,7 +644,7 @@ fun HomeHubScreen(
                 if (uiState.playlists.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(modifier = Modifier.padding(horizontal = 12.dp)) {
-                            HomeHubSectionHeader(title = "プレイリスト")
+                            HomeHubSectionHeader(title = tr("プレイリスト", "Playlists"))
                         }
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 12.dp),
@@ -717,7 +720,7 @@ fun HomeHubScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${resolvedIndices.size} 曲",
+                                        text = tr("${resolvedIndices.size} 曲", "${resolvedIndices.size} tracks"),
                                         color = AurallisColors.TextMuted,
                                         fontSize = 10.5.sp
                                     )
@@ -731,7 +734,7 @@ fun HomeHubScreen(
                 if (recentlyAddedAlbums.size >= 2) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(modifier = Modifier.padding(horizontal = 12.dp)) {
-                            HomeHubSectionHeader(title = "最近追加したアルバム")
+                            HomeHubSectionHeader(title = tr("最近追加したアルバム", "Recently Added Albums"))
                         }
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 12.dp),
@@ -752,7 +755,7 @@ fun HomeHubScreen(
                 if (hiResAlbums.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(modifier = Modifier.padding(horizontal = 12.dp)) {
-                            HomeHubSectionHeader(title = "Hi-Res / DSD セレクション")
+                            HomeHubSectionHeader(title = tr("Hi-Res / DSD セレクション", "Hi-Res / DSD Selection"))
                         }
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 12.dp),
@@ -912,7 +915,7 @@ private fun QuickResumeTile(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                text = "再生リストに追加",
+                                text = tr("再生リストに追加", "Add to Queue"),
                                 color = AurallisColors.TextPrimary,
                                 fontSize = 13.sp
                             )
@@ -925,7 +928,7 @@ private fun QuickResumeTile(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                text = if (entry.isPlaylist) "プレイリストを開く" else "アルバムを開く",
+                                text = if (entry.isPlaylist) tr("プレイリストを開く", "Open Playlist") else tr("アルバムを開く", "Open Album"),
                                 color = AurallisColors.TextPrimary,
                                 fontSize = 13.sp
                             )
@@ -997,7 +1000,7 @@ private fun HomeCompactTrackRow(
             if (playCount > 0) {
                 if (track.isHiRes) Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "${playCount}回",
+                    text = tr("${playCount}回", "${playCount}x"),
                     color = AurallisColors.TextMuted,
                     fontSize = 9.5.sp,
                     fontFamily = FontFamily.Monospace
@@ -1027,7 +1030,7 @@ private fun HomeCompactTrackRow(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = "再生リストに追加",
+                                    text = tr("再生リストに追加", "Add to Queue"),
                                     color = AurallisColors.TextPrimary,
                                     fontSize = 13.sp
                                 )
@@ -1042,7 +1045,7 @@ private fun HomeCompactTrackRow(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = "アルバムを開く",
+                                    text = tr("アルバムを開く", "Open Album"),
                                     color = AurallisColors.TextPrimary,
                                     fontSize = 13.sp
                                 )
@@ -1125,7 +1128,7 @@ private fun HomeAlbumCard(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = "${album.trackIndices.size}曲",
+                text = tr("${album.trackIndices.size}曲", "${album.trackIndices.size} tracks"),
                 color = AurallisColors.TextMuted,
                 fontSize = 9.5.sp
             )
